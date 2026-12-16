@@ -18,8 +18,10 @@ export async function fetchJson(
   for (let i = 0; i < attempts; i++) {
     let res: Response;
     try {
-      res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      const timeout = AbortSignal.timeout(timeoutMs);
+      res = await fetchFn(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
     } catch (e) {
+      if ((e as Error)?.name === "FakeFetchUnmatched") throw e;
       last = providerUnavailable(provider, e);
       continue;
     }

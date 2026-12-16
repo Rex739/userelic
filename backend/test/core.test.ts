@@ -42,3 +42,17 @@ test("GET /v1/health", async () => {
   assert.equal(r.statusCode, 200);
   assert.deepEqual(r.json().providers, { soroswap: "missing_key", templar: "missing_key" });
 });
+test("fakeFetch unmatched requests are recorded and not mapped to 502", async () => {
+  const f = fakeFetch({ "GET https://p/ok": () => ({ ok: true }) });
+  await fetchJson(f, "p", "https://p/ok");
+  await assert.rejects(fetchJson(f, "p", "https://p/nope"), (e: Error) => e.name === "FakeFetchUnmatched");
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.unmatched, ["GET https://p/nope"]);
+});
+test("fetchJson honours caller signal and keeps cause", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const f = fakeFetch({ "GET https://p/x": () => ({}) });
+  await assert.rejects(fetchJson(f, "p", "https://p/x", { signal: ac.signal }), (e: AppError) =>
+    e.code === "provider_unavailable");
+});

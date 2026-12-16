@@ -8,7 +8,8 @@
     "test": "node --test test/",
     "typecheck": "tsc --noEmit",
     "dev": "node --env-file=.env src/server.ts",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "node --env-file=.env src/db/migrate.ts"
   },
   "dependencies": {
     "@fastify/rate-limit": "11.3.0",

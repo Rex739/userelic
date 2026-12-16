@@ -1,22 +1,24 @@
 import Fastify from "fastify";
 import type { FastifyInstance } from "fastify";
 import type { Config } from "./config.ts";
+import type { Db } from "./db/client.ts";
 import type { FetchLike } from "./http.ts";
 import { AppError } from "./errors.ts";
 import { healthRoutes } from "./routes/health.ts";
 
 export interface Deps {
   config: Config;
-  db?: unknown; // Task 2 adds the typed database handle
+  db: Db;
+  logger?: boolean | object; // Fastify logger option; default off
   fetch: FetchLike;
   now: () => Date;
   clients: Record<string, unknown>; // filled by later tasks
 }
 
 export function buildApp(deps: Deps): FastifyInstance {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: deps.logger ?? false });
 
-  app.setErrorHandler((err: any, _req, reply) => {
+  app.setErrorHandler((err: any, req, reply) => {
     if (err instanceof AppError) {
       return reply.status(err.status).send({
         error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) },
@@ -32,6 +34,7 @@ export function buildApp(deps: Deps): FastifyInstance {
         error: { code: "invalid_request", message: err.message },
       });
     }
+    req.log.error({ err }, "unhandled error");
     return reply.status(500).send({ error: { code: "internal_error", message: "internal error" } });
   });
 
