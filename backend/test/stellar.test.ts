@@ -187,13 +187,15 @@ test("resubmit of a still-submitted row re-sends (DUPLICATE ok) and polls to fin
   const c1 = new StellarClient(testConfig, f1, { pollIntervalMs: 0, pollCapMs: 5 });
   const a = await c1.submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
   assert.equal(a.status, "submitted");
-  const f2 = fakeFetch({ [`POST ${RPC}/`]: makeRpc({ status: "DUPLICATE", hash: "h" }, { status: "SUCCESS", ledger: 3 }) });
+  let g = 0;
+  const f2 = rpcBy({ sendTransaction: () => ({ status: "DUPLICATE", hash: "h" }),
+    getTransaction: () => g++ === 0 ? { status: "NOT_FOUND" } : { status: "SUCCESS", ledger: 3 } });
   const b = await new StellarClient(testConfig, f2, fast)
     .submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
   assert.equal(b.id, a.id);
   assert.equal(b.status, "succeeded");
   assert.equal(b.ledger, 3);
-  assert.deepEqual(await methods(f2), ["sendTransaction", "getTransaction"]);
+  assert.deepEqual(await methods(f2), ["getTransaction", "sendTransaction", "getTransaction"]);
   const row = (await db.select().from(transactions).where(eq(transactions.id, a.id)))[0];
   assert.equal(row.status, "succeeded");
 });
@@ -233,4 +235,101 @@ test("insert-race loser polls without re-sending", async () => {
   assert.equal(a.id, b.id);
   assert.equal((await methods(f)).filter((m) => m === "sendTransaction").length, 1);
   assert.equal(b.status, "succeeded");
+});
+
+// Method-aware RPC fake. Each handler may return a result object or a Response (e.g. a 503).
+function rpcBy(h: Record<string, () => object | Response>) {
+  const inner = fakeFetch({ [`POST ${RPC}/`]: () => ({}) });
+  const counts: Record<string, number> = {};
+  const f = Object.assign((async (url: any, init?: RequestInit) => {
+    await inner(url, init);
+    const m = JSON.parse(String(init!.body)).method as string;
+    counts[m] = (counts[m] ?? 0) + 1;
+    const out = h[m]!();
+    return out instanceof Response ? out : Response.json({ jsonrpc: "2.0", id: 1, result: out });
+  }) as typeof fetch, { calls: inner.calls, unmatched: inner.unmatched, counts });
+  return f;
+}
+
+async function stuckRow(db: Awaited<ReturnType<typeof testDb>>, kp: Keypair, tx: ReturnType<typeof signed>) {
+  const f = rpcBy({ sendTransaction: () => ({ status: "PENDING", hash: "h" }), getTransaction: () => ({ status: "NOT_FOUND" }) });
+  const rec = await new StellarClient(testConfig, f, { pollIntervalMs: 0, pollCapMs: 5 })
+    .submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(rec.status, "submitted");
+  return rec;
+}
+
+test("resubmit of submitted row checks getTransaction first and does not re-send when SUCCESS", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const tx = signed(kp);
+  const a = await stuckRow(db, kp, tx);
+  const f = rpcBy({ sendTransaction: () => { throw new Error("must not send"); }, getTransaction: () => ({ status: "SUCCESS", ledger: 8 }) });
+  const b = await new StellarClient(testConfig, f, fast).submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(b.id, a.id); assert.equal(b.status, "succeeded"); assert.equal(f.counts.sendTransaction, undefined);
+});
+
+test("send ERROR txBadSeq but getTransaction SUCCESS ends succeeded", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const tx = signed(kp);
+  const f = rpcBy({
+    sendTransaction: () => ({ status: "ERROR", errorResultXdr: failedResult("txBadSeq") }),
+    getTransaction: () => ({ status: "SUCCESS", ledger: 12 }),
+  });
+  const r = await new StellarClient(testConfig, f, fast).submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(r.status, "succeeded"); assert.equal(r.ledger, 12);
+});
+
+test("fee-bump inner failure stores inner code", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const sponsor = Keypair.random();
+  const fb = TransactionBuilder.buildFeeBumpTransaction(sponsor, "200", signed(kp), Networks.TESTNET);
+  fb.sign(sponsor);
+  const ip = new xdr.InnerTransactionResultPair({ transactionHash: Buffer.alloc(32), result: new xdr.InnerTransactionResult({
+    feeCharged: 100n, result: xdr.InnerTransactionResultResult.txBadSeq(), ext: xdr.InnerTransactionResultExt.v0() }) });
+  const rx = new xdr.TransactionResult({ feeCharged: 100n, result: xdr.TransactionResultResult.txFeeBumpInnerFailed(ip),
+    ext: xdr.TransactionResultExt.v0() }).toXDR("base64");
+  const f = rpcBy({ sendTransaction: () => ({ status: "PENDING" }), getTransaction: () => ({ status: "FAILED", ledger: 2, resultXdr: rx }) });
+  const r = await new StellarClient(testConfig, f, fast).submitSigned(db, { xdr: fb.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(r.status, "failed"); assert.equal(r.resultCode, "tx_bad_seq");
+});
+
+test("tx_failed stores the failing op code", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const tx = signed(kp);
+  const op = xdr.OperationResult.opInner(xdr.OperationResultTr.payment(xdr.PaymentResult.paymentUnderfunded()));
+  const rx = new xdr.TransactionResult({ feeCharged: 100n, result: xdr.TransactionResultResult.txFailed([op]),
+    ext: xdr.TransactionResultExt.v0() }).toXDR("base64");
+  const f = rpcBy({ sendTransaction: () => ({ status: "PENDING" }), getTransaction: () => ({ status: "FAILED", ledger: 2, resultXdr: rx }) });
+  const r = await new StellarClient(testConfig, f, fast).submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(r.resultCode, "tx_failed"); assert.equal(r.opCode, "payment_underfunded");
+});
+
+test("a 503 during polling is retried until SUCCESS", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const tx = signed(kp);
+  let g = 0;
+  const f = rpcBy({ sendTransaction: () => ({ status: "PENDING" }),
+    getTransaction: () => g++ === 0 ? new Response("down", { status: 503 }) : { status: "SUCCESS", ledger: 6 } });
+  const r = await new StellarClient(testConfig, f, fast).submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(r.status, "succeeded");
+});
+
+test("race loser whose row was deleted re-enters submit instead of crashing", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const tx = signed(kp);
+  let sends = 0;
+  const f = rpcBy({ sendTransaction: () => sends++ === 0 ? { status: "TRY_AGAIN_LATER" } : { status: "PENDING" },
+    getTransaction: () => ({ status: "SUCCESS", ledger: 1 }) });
+  const c = new StellarClient(testConfig, f, fast);
+  const res = await Promise.allSettled([
+    c.submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" }),
+    c.submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" }),
+  ]);
+  for (const r of res) if (r.status === "rejected") assert.ok(!(r.reason instanceof TypeError), String(r.reason));
+});
+
+test("refresh updates a submitted row and leaves a final row alone", async () => {
+  const db = await testDb(); const kp = Keypair.random(); const tx = signed(kp);
+  const a = await stuckRow(db, kp, tx);
+  const f = rpcBy({ getTransaction: () => ({ status: "SUCCESS", ledger: 20 }) });
+  const c = new StellarClient(testConfig, f, fast);
+  const r = await c.refresh(db, a.id);
+  assert.equal(r.status, "succeeded"); assert.equal(r.ledger, 20);
+  const f2 = fakeFetch({});
+  const r2 = await new StellarClient(testConfig, f2, fast).refresh(db, a.id);
+  assert.equal(r2.status, "succeeded"); assert.equal(f2.calls.length, 0);
 });

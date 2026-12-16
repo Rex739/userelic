@@ -6,7 +6,7 @@ import {
 import type { Config, Network } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { transactions } from "../db/schema.ts";
-import { AppError, badRequest, providerUnavailable } from "../errors.ts";
+import { AppError, badRequest, notFound, providerUnavailable } from "../errors.ts";
 import { fetchJson } from "../http.ts";
 import type { FetchLike } from "../http.ts";
 import { toUnits } from "../amounts.ts";
@@ -32,6 +32,7 @@ export interface TxRecord {
   status: "submitted" | "succeeded" | "failed";
   ledger?: number;
   resultCode?: string;
+  opCode?: string;
 }
 export interface SubmitInput {
   xdr: string;
@@ -52,12 +53,23 @@ const SIM_SOURCE = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7));
 const snake = (s: string) => s.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function resultCodeOf(resultXdr: unknown): string | undefined {
-  if (typeof resultXdr !== "string" || !resultXdr) return undefined;
+function describeResult(resultXdr: unknown): { resultCode?: string; opCode?: string } {
+  if (typeof resultXdr !== "string" || !resultXdr) return {};
   try {
-    return snake(xdr.TransactionResult.fromXDR(resultXdr, "base64").result.type);
+    const top = xdr.TransactionResult.fromXDR(resultXdr, "base64").result;
+    // Fee-bump results nest the real outcome under the inner result pair.
+    const res: any = top.type === "txFeeBumpInnerFailed" || top.type === "txFeeBumpInnerSuccess"
+      ? top.innerResultPair.result.result : top;
+    const out: { resultCode: string; opCode?: string } = { resultCode: snake(res.type) };
+    if (res.type === "txFailed") {
+      for (const r of res.results as any[]) {
+        const code: string = r.type === "opInner" ? r.tr.value.type : r.type;
+        if (!/Success$/.test(code)) { out.opCode = snake(code); break; }
+      }
+    }
+    return out;
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -164,13 +176,14 @@ export class StellarClient {
   }
 
   private toRecord(row: typeof transactions.$inferSelect): TxRecord {
-    const r = (row.result ?? {}) as { resultCode?: string; ledger?: number };
+    const r = (row.result ?? {}) as { resultCode?: string; opCode?: string; ledger?: number };
     return {
       id: row.id,
       hash: row.hash!,
       status: row.status,
       ...(r.ledger !== undefined ? { ledger: r.ledger } : {}),
       ...(r.resultCode !== undefined ? { resultCode: r.resultCode } : {}),
+      ...(r.opCode !== undefined ? { opCode: r.opCode } : {}),
     };
   }
 
@@ -190,7 +203,7 @@ export class StellarClient {
     if (prior) {
       if (prior.status !== "submitted") return this.toRecord(prior);
       // Same hash and sequence number, so re-sending can never apply twice.
-      return this.sendAndPoll(db, prior.id, prior.hash!, input.xdr);
+      return (await this.sendAndPoll(db, prior.id, prior.hash!, input.xdr)) ?? this.submitSigned(db, input);
     }
 
     const hash = this.verifyEnvelope(input.xdr, input.address);
@@ -204,20 +217,65 @@ export class StellarClient {
       const row = await existing();
       if (row) {
         if (row.status !== "submitted") return this.toRecord(row);
-        return this.sendAndPoll(db, row.id, row.hash!); // winner sends; we only poll
+        // Winner sends; we only poll. If the winner deleted its row (TRY_AGAIN_LATER), start a fresh attempt.
+        return (await this.sendAndPoll(db, row.id, row.hash!)) ?? this.submitSigned(db, input);
       }
       throw new AppError(409, "transaction_conflict", "transaction hash already recorded");
     }
     const id = inserted[0].id;
 
-    return this.sendAndPoll(db, id, hash, input.xdr, true);
+    return (await this.sendAndPoll(db, id, hash, input.xdr, true))!;
   }
 
-  private async sendAndPoll(db: Db, id: string, hash: string, envelope?: string, fresh = false): Promise<TxRecord> {
+  private async getRow(db: Db, id: string) {
+    return (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0];
+  }
+
+  /** One getTransaction; provider errors yield undefined so callers can keep polling. */
+  private async tryGet(hash: string): Promise<any | undefined> {
+    try {
+      return await this.rpc("getTransaction", { hash });
+    } catch (e) {
+      if (e instanceof AppError) return undefined;
+      throw e;
+    }
+  }
+
+  private async settle(db: Db, id: string, got: any): Promise<TxRecord | undefined> {
+    if (got?.status === "SUCCESS") return this.finish(db, id, "succeeded", { resultCode: "tx_success", ledger: got.ledger });
+    if (got?.status === "FAILED") {
+      const d = describeResult(got.resultXdr);
+      return this.finish(db, id, "failed", { ...d, resultCode: d.resultCode ?? "tx_failed", ledger: got.ledger });
+    }
+    return undefined;
+  }
+
+  /**
+   * Poll a `submitted` row once. Final rows return unchanged without any network call.
+   * Poll timeouts in submitSigned leave the row `submitted`; callers use this to re-check later.
+   */
+  async refresh(db: Db, id: string): Promise<TxRecord> {
+    const row = await this.getRow(db, id);
+    if (!row) throw notFound("transaction_not_found", "unknown transaction");
+    if (row.status !== "submitted") return this.toRecord(row);
+    return (await this.settle(db, id, await this.tryGet(row.hash!))) ?? this.toRecord(row);
+  }
+
+  /** Returns undefined only when a poll-only caller finds its row deleted. */
+  private async sendAndPoll(db: Db, id: string, hash: string, envelope?: string, fresh = false): Promise<TxRecord | undefined> {
+    if (envelope && !fresh) {
+      // An earlier send may have landed (timeout/5xx); never re-send a transaction that is already known.
+      const known = await this.settle(db, id, await this.tryGet(hash));
+      if (known) return known;
+    }
     const sent = envelope ? await this.rpc("sendTransaction", { transaction: envelope }) : undefined;
     // DUPLICATE means RPC already has it: treat as accepted and poll.
     if (sent?.status === "ERROR") {
-      return this.finish(db, id, "failed", { resultCode: resultCodeOf(sent.errorResultXdr) ?? "send_error" });
+      // e.g. txBAD_SEQ because it already applied: the ledger is the source of truth.
+      const known = await this.settle(db, id, await this.tryGet(hash));
+      if (known) return known;
+      const d = describeResult(sent.errorResultXdr);
+      return this.finish(db, id, "failed", { ...d, resultCode: d.resultCode ?? "send_error" });
     }
     if (sent?.status === "TRY_AGAIN_LATER") {
       if (fresh) await db.delete(transactions).where(eq(transactions.id, id)); // never accepted; allow a clean retry
@@ -226,17 +284,18 @@ export class StellarClient {
 
     const deadline = Date.now() + this.pollCapMs;
     for (;;) {
-      if (!envelope) { // race loser: the winner may already have finalized the row
-        const cur = (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0];
-        if (cur && cur.status !== "submitted") return this.toRecord(cur);
+      if (!envelope) { // race loser: the winner may already have finalized (or deleted) the row
+        const cur = await this.getRow(db, id);
+        if (!cur) return undefined;
+        if (cur.status !== "submitted") return this.toRecord(cur);
       }
-      const got = await this.rpc("getTransaction", { hash });
-      if (got?.status === "SUCCESS") return this.finish(db, id, "succeeded", { resultCode: "tx_success", ledger: got.ledger });
-      if (got?.status === "FAILED")
-        return this.finish(db, id, "failed", { resultCode: resultCodeOf(got.resultXdr) ?? "tx_failed", ledger: got.ledger });
+      const done = await this.settle(db, id, await this.tryGet(hash));
+      if (done) return done;
       if (Date.now() >= deadline) break;
       await sleep(this.pollIntervalMs);
     }
-    return this.toRecord((await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0]); // still pending; caller may re-check later
+    // Poll timeout: still pending, returned as "submitted" (no throw); see refresh().
+    const row = await this.getRow(db, id);
+    return row ? this.toRecord(row) : undefined;
   }
 }
