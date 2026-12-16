@@ -1,0 +1,225 @@
+import { createHash } from "node:crypto";
+import { eq } from "drizzle-orm";
+import {
+  Account, Address, Contract, Keypair, Networks, StrKey, TransactionBuilder, scValToBigInt, xdr,
+} from "@stellar/stellar-sdk";
+import type { Config, Network } from "../config.ts";
+import type { Db } from "../db/client.ts";
+import { transactions } from "../db/schema.ts";
+import { AppError, badRequest, providerUnavailable } from "../errors.ts";
+import { fetchJson } from "../http.ts";
+import type { FetchLike } from "../http.ts";
+import { toUnits } from "../amounts.ts";
+
+export interface StellarBalance {
+  assetId: string; // "native" or "CODE:ISSUER"
+  code: string;
+  issuer?: string;
+  balance: bigint;
+  decimals: 7;
+  authorized: boolean;
+}
+export interface StellarAccount {
+  exists: boolean;
+  balances: StellarBalance[];
+  subentries: number;
+  sequence: string;
+}
+export interface TxRecord {
+  id: string;
+  hash: string;
+  status: "submitted" | "succeeded" | "failed";
+  ledger?: number;
+  resultCode?: string;
+}
+export interface SubmitInput {
+  xdr: string;
+  address: string;
+  kind: string;
+  quoteId?: string;
+  flowStepId?: string;
+}
+export interface StellarClientOptions {
+  pollIntervalMs?: number;
+  pollCapMs?: number;
+}
+
+const PASSPHRASE: Record<Network, string> = { mainnet: Networks.PUBLIC, testnet: Networks.TESTNET };
+// Any valid G address works as the simulation source; it need not exist on-chain.
+const SIM_SOURCE = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7));
+
+const snake = (s: string) => s.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function resultCodeOf(resultXdr: unknown): string | undefined {
+  if (typeof resultXdr !== "string" || !resultXdr) return undefined;
+  try {
+    return snake(xdr.TransactionResult.fromXDR(resultXdr, "base64").result.type);
+  } catch {
+    return undefined;
+  }
+}
+
+export class StellarClient {
+  config: Config;
+  fetch: FetchLike;
+  pollIntervalMs: number;
+  pollCapMs: number;
+
+  constructor(config: Config, fetchFn: FetchLike, opts: StellarClientOptions = {}) {
+    this.config = config;
+    this.fetch = fetchFn;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 1000;
+    this.pollCapMs = opts.pollCapMs ?? 60_000;
+  }
+
+  private async horizonAccount(address: string): Promise<any | null> {
+    try {
+      return await fetchJson(this.fetch, "horizon", `${this.config.horizonUrl}/accounts/${address}`, undefined, { retries: 1 });
+    } catch (e) {
+      if (e instanceof AppError && e.code === "provider_rejected" && (e.details as any)?.status === 404) return null;
+      throw e;
+    }
+  }
+
+  async getAccount(address: string): Promise<StellarAccount> {
+    const a = await this.horizonAccount(address);
+    if (!a) return { exists: false, balances: [], subentries: 0, sequence: "0" };
+    const balances: StellarBalance[] = (a.balances ?? [])
+      .filter((b: any) => b.asset_type !== "liquidity_pool_shares")
+      .map((b: any): StellarBalance => {
+        if (b.asset_type === "native")
+          return { assetId: "native", code: "XLM", balance: toUnits(b.balance, 7), decimals: 7, authorized: true };
+        return {
+          assetId: `${b.asset_code}:${b.asset_issuer}`,
+          code: b.asset_code,
+          issuer: b.asset_issuer,
+          balance: toUnits(b.balance, 7),
+          decimals: 7,
+          authorized: b.is_authorized === true,
+        };
+      });
+    return { exists: true, balances, subentries: Number(a.subentry_count ?? 0), sequence: String(a.sequence) };
+  }
+
+  async getIssuerFlags(issuer: string) {
+    const a = await this.horizonAccount(issuer);
+    const f = a?.flags ?? {};
+    return {
+      authRequired: f.auth_required === true,
+      authRevocable: f.auth_revocable === true,
+      clawback: f.auth_clawback_enabled === true,
+    };
+  }
+
+  private async rpc(method: string, params: object): Promise<any> {
+    const body = await fetchJson(this.fetch, "stellar-rpc", this.config.rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }) as any;
+    if (body?.error)
+      throw new AppError(502, "provider_rejected", `stellar-rpc ${method} failed`, { provider: "stellar-rpc", error: body.error });
+    return body?.result;
+  }
+
+  async getTokenBalance(contractId: string, address: string): Promise<bigint> {
+    const op = new Contract(contractId).call("balance", Address.fromString(address).toScVal());
+    const tx = new TransactionBuilder(new Account(SIM_SOURCE, "0"), {
+      fee: "100", networkPassphrase: PASSPHRASE[this.config.network],
+    }).addOperation(op).setTimeout(30).build();
+    const res = await this.rpc("simulateTransaction", { transaction: tx.toXDR() });
+    if (res?.error || !res?.results?.[0]?.xdr)
+      throw new AppError(502, "provider_rejected", "token balance simulation failed", { provider: "stellar-rpc", error: res?.error });
+    return scValToBigInt(xdr.ScVal.fromXDR(res.results[0].xdr, "base64"));
+  }
+
+  /** Throws wrong_network / source_mismatch; returns the network-bound hash. */
+  private verifyEnvelope(envelopeXdr: string, address: string): string {
+    const passphrase = PASSPHRASE[this.config.network];
+    let tx;
+    try {
+      tx = TransactionBuilder.fromXDR(envelopeXdr, passphrase);
+    } catch (e) {
+      throw badRequest("invalid_xdr", "could not parse transaction envelope");
+    }
+    // Fee-bump envelopes are accepted; the source check applies to the inner transaction.
+    const inner = "innerTransaction" in tx ? tx.innerTransaction : tx;
+    if (inner.source !== address)
+      throw badRequest("source_mismatch", "transaction source does not match the requesting address");
+    // An envelope carries no passphrase, so prove the network by checking a signature against the hash.
+    const hash = Buffer.from(tx.hash());
+    const candidates = new Set<string>([inner.source]);
+    if ("feeSource" in tx) candidates.add(tx.feeSource);
+    const ok = tx.signatures.some((s) =>
+      [...candidates].some((k) => {
+        const kp = Keypair.fromPublicKey(k);
+        return kp.verify(hash, Buffer.from(s.signature.value));
+      }));
+    if (!ok)
+      throw badRequest("wrong_network",
+        `no signature is valid for the ${this.config.network} network passphrase`);
+    return hash.toString("hex");
+  }
+
+  private toRecord(row: typeof transactions.$inferSelect): TxRecord {
+    const r = (row.result ?? {}) as { resultCode?: string; ledger?: number };
+    return {
+      id: row.id,
+      hash: row.hash!,
+      status: row.status,
+      ...(r.ledger !== undefined ? { ledger: r.ledger } : {}),
+      ...(r.resultCode !== undefined ? { resultCode: r.resultCode } : {}),
+    };
+  }
+
+  private async finish(db: Db, id: string, status: "succeeded" | "failed", result: object) {
+    const [row] = await db.update(transactions)
+      .set({ status, result, updatedAt: new Date() })
+      .where(eq(transactions.id, id)).returning();
+    return this.toRecord(row);
+  }
+
+  async submitSigned(db: Db, input: SubmitInput): Promise<TxRecord> {
+    const xdrHash = createHash("sha256").update(Buffer.from(input.xdr, "base64")).digest("hex");
+    const existing = async () =>
+      (await db.select().from(transactions).where(eq(transactions.xdrHash, xdrHash)).limit(1))[0];
+
+    const prior = await existing();
+    if (prior) return this.toRecord(prior);
+
+    const hash = this.verifyEnvelope(input.xdr, input.address);
+
+    const inserted = await db.insert(transactions).values({
+      address: input.address, chain: "stellar", kind: input.kind, hash, xdrHash, status: "submitted",
+      quoteId: input.quoteId ?? null, flowStepId: input.flowStepId ?? null,
+    }).onConflictDoNothing().returning();
+    if (!inserted[0]) {
+      // Lost the insert race (or hash collision): the winner owns the send.
+      const row = await existing();
+      if (row) return this.toRecord(row);
+      throw new AppError(409, "transaction_conflict", "transaction hash already recorded");
+    }
+    const id = inserted[0].id;
+
+    const sent = await this.rpc("sendTransaction", { transaction: input.xdr });
+    if (sent?.status === "ERROR") {
+      return this.finish(db, id, "failed", { resultCode: resultCodeOf(sent.errorResultXdr) ?? "send_error" });
+    }
+    if (sent?.status === "TRY_AGAIN_LATER") {
+      await db.delete(transactions).where(eq(transactions.id, id)); // never accepted; allow a clean retry
+      throw providerUnavailable("stellar-rpc");
+    }
+
+    const deadline = Date.now() + this.pollCapMs;
+    for (;;) {
+      const got = await this.rpc("getTransaction", { hash });
+      if (got?.status === "SUCCESS") return this.finish(db, id, "succeeded", { resultCode: "tx_success", ledger: got.ledger });
+      if (got?.status === "FAILED")
+        return this.finish(db, id, "failed", { resultCode: resultCodeOf(got.resultXdr) ?? "tx_failed", ledger: got.ledger });
+      if (Date.now() >= deadline) break;
+      await sleep(this.pollIntervalMs);
+    }
+    return this.toRecord((await existing())!); // still pending; caller may re-check later
+  }
+}
