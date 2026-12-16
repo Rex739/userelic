@@ -4,6 +4,7 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db/client.ts";
 import type { FetchLike } from "./http.ts";
 import { AppError } from "./errors.ts";
+import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
 
 export interface Deps {
@@ -42,5 +43,6 @@ export function buildApp(deps: Deps): FastifyInstance {
     reply.status(404).send({ error: { code: "not_found", message: "route not found" } }));
 
   healthRoutes(app, deps);
+  assetRoutes(app, deps);
   return app;
 }

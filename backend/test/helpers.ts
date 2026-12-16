@@ -7,6 +7,10 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import * as schema from "../src/db/schema.ts";
 import { migrationsFolder } from "../src/db/client.ts";
+import { syncRegistry } from "../src/registry/service.ts";
+import { StrKey } from "@stellar/stellar-sdk";
+
+export const TEST_USDC_CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 1));
 
 type Handler = (req: Request) => Response | object;
 
@@ -54,13 +58,16 @@ export async function testDb(): Promise<Db> {
 }
 
 export async function testApp(over: Partial<Deps> = {}) {
+  const config = over.config ?? testConfig;
+  const db = over.db ?? (await testDb());
+  await syncRegistry(db, config.network, { usdcTestnetContract: TEST_USDC_CONTRACT, evidence: [] });
   const app = buildApp({
-    config: testConfig,
     fetch: fakeFetch({}),
     now: () => new Date(),
     clients: {},
-    db: over.db ?? (await testDb()),
+    db,
     ...over,
+    config,
   });
   await app.ready();
   return app;

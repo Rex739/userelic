@@ -1,8 +1,9 @@
 import { pgTable, text, integer, jsonb, timestamp, uuid, unique } from "drizzle-orm/pg-core";
 
-export type RouteState = "unverified" | "verified" | "broken" | string;
+export type RouteName = "buy" | "sell" | "borrow_templar" | "borrow_blend" | "redeem";
+export type RouteState = "live" | "unverified" | "disabled";
 export interface RouteEvidence { hash: string; network: string; at: string }
-export type Capabilities = Record<string, { state: RouteState; evidence: RouteEvidence[] }>;
+export type Capabilities = Record<RouteName, { state: RouteState; evidence: RouteEvidence[] }>;
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull().defaultNow();
@@ -18,7 +19,7 @@ export const assets = pgTable("assets", {
   exposure: text("exposure").notNull(),
   minBuy: text("min_buy"),
   notes: text("notes").notNull().default(""),
-  capabilities: jsonb("capabilities").$type<Capabilities>().notNull().default({}),
+  capabilities: jsonb("capabilities").$type<Capabilities>().notNull().default({} as Capabilities),
   updatedAt: updatedAt(),
 });
 
