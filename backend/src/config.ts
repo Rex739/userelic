@@ -1,0 +1,46 @@
+export type Network = "mainnet" | "testnet";
+
+export interface Config {
+  network: Network;
+  port: number;
+  databaseUrl: string;
+  rpcUrl: string;
+  horizonUrl: string;
+  soroswapApiKey?: string;
+  templarApiKey?: string;
+  templarBaseUrl: string;
+  soroswapBaseUrl: string;
+}
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+const DEFAULTS = {
+  mainnet: { rpc: "https://mainnet.sorobanrpc.com", horizon: "https://horizon.stellar.org" },
+  testnet: { rpc: "https://soroban-testnet.stellar.org", horizon: "https://horizon-testnet.stellar.org" },
+} as const;
+
+export function loadConfig(env: Record<string, string | undefined>): Config {
+  const network = env.NETWORK;
+  if (network !== "mainnet" && network !== "testnet")
+    throw new ConfigError('NETWORK must be "mainnet" or "testnet"');
+  if (!env.DATABASE_URL) throw new ConfigError("DATABASE_URL is required");
+  const port = env.PORT ? Number(env.PORT) : 8080;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ConfigError("PORT is invalid");
+  const d = DEFAULTS[network];
+  return {
+    network,
+    port,
+    databaseUrl: env.DATABASE_URL,
+    rpcUrl: env.SOROBAN_RPC_URL || d.rpc,
+    horizonUrl: env.HORIZON_URL || d.horizon,
+    soroswapApiKey: env.SOROSWAP_API_KEY || undefined,
+    templarApiKey: env.TEMPLAR_API_KEY || undefined,
+    templarBaseUrl: env.TEMPLAR_BASE_URL || "https://api.templarfi.org/v1",
+    soroswapBaseUrl: env.SOROSWAP_BASE_URL || "https://api.soroswap.finance",
+  };
+}

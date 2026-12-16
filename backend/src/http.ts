@@ -1,0 +1,53 @@
+import { StrKey } from "@stellar/stellar-sdk";
+import { AppError, badRequest, providerUnavailable } from "./errors.ts";
+import { parseJsonExact } from "./amounts.ts";
+
+export type FetchLike = typeof fetch;
+
+export async function fetchJson(
+  fetchFn: FetchLike,
+  provider: string,
+  url: string,
+  init?: RequestInit,
+  opts: { timeoutMs?: number; retries?: number } = {},
+): Promise<unknown> {
+  const { timeoutMs = 10000, retries = 0 } = opts;
+  const method = (init?.method ?? "GET").toUpperCase();
+  const attempts = method === "GET" ? retries + 1 : 1;
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    let res: Response;
+    try {
+      res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) {
+      last = providerUnavailable(provider, e);
+      continue;
+    }
+    const text = await res.text().catch(() => "");
+    if (res.status >= 500) {
+      last = providerUnavailable(provider);
+      continue;
+    }
+    if (!res.ok) {
+      let body: unknown = text;
+      try { body = parseJsonExact(text); } catch { /* keep raw text */ }
+      throw new AppError(res.status === 404 ? 404 : 400, "provider_rejected",
+        `${provider} rejected the request`, { provider, status: res.status, body });
+    }
+    try {
+      return parseJsonExact(text);
+    } catch {
+      last = providerUnavailable(provider);
+    }
+  }
+  throw last;
+}
+
+export const isStellarAccount = (s: string) => StrKey.isValidEd25519PublicKey(s);
+export const isContractId = (s: string) => StrKey.isValidContract(s);
+
+export function assertAddress(s: string): string {
+  if (typeof s !== "string" || !(isStellarAccount(s) || isContractId(s)))
+    throw badRequest("invalid_address", "expected a Stellar G... account or C... contract address");
+  return s;
+}
