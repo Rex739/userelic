@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Account, Asset, Keypair, Networks, Operation, TransactionBuilder, xdr, nativeToScVal } from "@stellar/stellar-sdk";
 import { StellarClient } from "../src/stellar/client.ts";
+import { eq } from "drizzle-orm";
+import { transactions } from "../src/db/schema.ts";
+import { sacAddress } from "../src/stellar/assets.ts";
 import { fakeFetch, testConfig, testDb } from "./helpers.ts";
 
 const fx = (p: string) => JSON.parse(readFileSync(new URL(`./fixtures/${p}`, import.meta.url), "utf8"));
@@ -48,10 +51,12 @@ test("getAccount parses balances", async () => {
   assert.equal(usdc.balance, 12_500_000n);
   assert.equal(usdc.authorized, true);
   assert.equal(usdc.issuer, ISS);
+  assert.equal(usdc.assetId, "stellar:" + sacAddress("USDC", ISS, "testnet"));
   assert.equal(usdc.decimals, 7);
   assert.equal(a.balances.find((b) => b.code === "EURC")!.authorized, false);
-  const native = a.balances.find((b) => b.assetId === "native")!;
+  const native = a.balances.find((b) => b.code === "XLM")!;
   assert.equal(native.balance, 995_000_000n);
+  assert.equal(native.assetId, "stellar:" + Asset.native().contractId(Networks.TESTNET));
   assert.equal(native.authorized, true);
 });
 
@@ -170,4 +175,62 @@ test("fee-bump envelope accepted, inner source checked", async () => {
     .submitSigned(db, { xdr: fb.toXDR(), address: kp.publicKey(), kind: "swap" });
   assert.equal(r.status, "succeeded");
   assert.equal(r.hash, Buffer.from(fb.hash()).toString("hex"));
+});
+
+const methods = (f: { calls: Request[] }) => Promise.all(f.calls.map(async (r) => (await r.clone().json()).method));
+
+test("resubmit of a still-submitted row re-sends (DUPLICATE ok) and polls to final", async () => {
+  const db = await testDb();
+  const kp = Keypair.random();
+  const tx = signed(kp);
+  const f1 = fakeFetch({ [`POST ${RPC}/`]: makeRpc({ status: "PENDING", hash: "h" }, { status: "NOT_FOUND" }) });
+  const c1 = new StellarClient(testConfig, f1, { pollIntervalMs: 0, pollCapMs: 5 });
+  const a = await c1.submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(a.status, "submitted");
+  const f2 = fakeFetch({ [`POST ${RPC}/`]: makeRpc({ status: "DUPLICATE", hash: "h" }, { status: "SUCCESS", ledger: 3 }) });
+  const b = await new StellarClient(testConfig, f2, fast)
+    .submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(b.id, a.id);
+  assert.equal(b.status, "succeeded");
+  assert.equal(b.ledger, 3);
+  assert.deepEqual(await methods(f2), ["sendTransaction", "getTransaction"]);
+  const row = (await db.select().from(transactions).where(eq(transactions.id, a.id)))[0];
+  assert.equal(row.status, "succeeded");
+});
+
+test("resubmit of a finished row makes no network calls", async () => {
+  const db = await testDb();
+  const kp = Keypair.random();
+  const tx = signed(kp);
+  const f1 = fakeFetch({ [`POST ${RPC}/`]: makeRpc({ status: "PENDING", hash: "h" }, { status: "SUCCESS", ledger: 3 }) });
+  await new StellarClient(testConfig, f1, fast).submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  const f2 = fakeFetch({});
+  const r = await new StellarClient(testConfig, f2, fast)
+    .submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" });
+  assert.equal(r.status, "succeeded");
+  assert.equal(f2.calls.length, 0);
+});
+
+test("insert-race loser polls without re-sending", async () => {
+  const db = await testDb();
+  const kp = Keypair.random();
+  const tx = signed(kp);
+  // Method-aware fake: sendTransaction -> PENDING, getTransaction -> NOT_FOUND once, then SUCCESS.
+  const inner = fakeFetch({ [`POST ${RPC}/`]: () => ({}) });
+  let gets = 0;
+  const f = Object.assign((async (url: any, init?: RequestInit) => {
+    await inner(url, init);
+    const m = JSON.parse(String(init!.body)).method;
+    const result = m === "sendTransaction" ? { status: "PENDING", hash: "h" }
+      : gets++ === 0 ? { status: "NOT_FOUND" } : { status: "SUCCESS", ledger: 4 };
+    return Response.json({ jsonrpc: "2.0", id: 1, result });
+  }) as typeof fetch, { calls: inner.calls, unmatched: inner.unmatched });
+  const c = new StellarClient(testConfig, f, fast);
+  const [a, b] = await Promise.all([
+    c.submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" }),
+    c.submitSigned(db, { xdr: tx.toXDR(), address: kp.publicKey(), kind: "swap" }),
+  ]);
+  assert.equal(a.id, b.id);
+  assert.equal((await methods(f)).filter((m) => m === "sendTransaction").length, 1);
+  assert.equal(b.status, "succeeded");
 });

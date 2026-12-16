@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
-  Account, Address, Contract, Keypair, Networks, StrKey, TransactionBuilder, scValToBigInt, xdr,
+  Account, Address, Asset, Contract, Keypair, Networks, StrKey, TransactionBuilder, scValToBigInt, xdr,
 } from "@stellar/stellar-sdk";
 import type { Config, Network } from "../config.ts";
 import type { Db } from "../db/client.ts";
@@ -10,9 +10,10 @@ import { AppError, badRequest, providerUnavailable } from "../errors.ts";
 import { fetchJson } from "../http.ts";
 import type { FetchLike } from "../http.ts";
 import { toUnits } from "../amounts.ts";
+import { sacAddress } from "./assets.ts";
 
 export interface StellarBalance {
-  assetId: string; // "native" or "CODE:ISSUER"
+  assetId: string; // canonical registry id: "stellar:" + SAC contract id
   code: string;
   issuer?: string;
   balance: bigint;
@@ -89,9 +90,9 @@ export class StellarClient {
       .filter((b: any) => b.asset_type !== "liquidity_pool_shares")
       .map((b: any): StellarBalance => {
         if (b.asset_type === "native")
-          return { assetId: "native", code: "XLM", balance: toUnits(b.balance, 7), decimals: 7, authorized: true };
+          return { assetId: "stellar:" + Asset.native().contractId(PASSPHRASE[this.config.network]), code: "XLM", balance: toUnits(b.balance, 7), decimals: 7, authorized: true };
         return {
-          assetId: `${b.asset_code}:${b.asset_issuer}`,
+          assetId: "stellar:" + sacAddress(b.asset_code, b.asset_issuer, this.config.network),
           code: b.asset_code,
           issuer: b.asset_issuer,
           balance: toUnits(b.balance, 7),
@@ -186,7 +187,11 @@ export class StellarClient {
       (await db.select().from(transactions).where(eq(transactions.xdrHash, xdrHash)).limit(1))[0];
 
     const prior = await existing();
-    if (prior) return this.toRecord(prior);
+    if (prior) {
+      if (prior.status !== "submitted") return this.toRecord(prior);
+      // Same hash and sequence number, so re-sending can never apply twice.
+      return this.sendAndPoll(db, prior.id, prior.hash!, input.xdr);
+    }
 
     const hash = this.verifyEnvelope(input.xdr, input.address);
 
@@ -197,22 +202,34 @@ export class StellarClient {
     if (!inserted[0]) {
       // Lost the insert race (or hash collision): the winner owns the send.
       const row = await existing();
-      if (row) return this.toRecord(row);
+      if (row) {
+        if (row.status !== "submitted") return this.toRecord(row);
+        return this.sendAndPoll(db, row.id, row.hash!); // winner sends; we only poll
+      }
       throw new AppError(409, "transaction_conflict", "transaction hash already recorded");
     }
     const id = inserted[0].id;
 
-    const sent = await this.rpc("sendTransaction", { transaction: input.xdr });
+    return this.sendAndPoll(db, id, hash, input.xdr, true);
+  }
+
+  private async sendAndPoll(db: Db, id: string, hash: string, envelope?: string, fresh = false): Promise<TxRecord> {
+    const sent = envelope ? await this.rpc("sendTransaction", { transaction: envelope }) : undefined;
+    // DUPLICATE means RPC already has it: treat as accepted and poll.
     if (sent?.status === "ERROR") {
       return this.finish(db, id, "failed", { resultCode: resultCodeOf(sent.errorResultXdr) ?? "send_error" });
     }
     if (sent?.status === "TRY_AGAIN_LATER") {
-      await db.delete(transactions).where(eq(transactions.id, id)); // never accepted; allow a clean retry
+      if (fresh) await db.delete(transactions).where(eq(transactions.id, id)); // never accepted; allow a clean retry
       throw providerUnavailable("stellar-rpc");
     }
 
     const deadline = Date.now() + this.pollCapMs;
     for (;;) {
+      if (!envelope) { // race loser: the winner may already have finalized the row
+        const cur = (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0];
+        if (cur && cur.status !== "submitted") return this.toRecord(cur);
+      }
       const got = await this.rpc("getTransaction", { hash });
       if (got?.status === "SUCCESS") return this.finish(db, id, "succeeded", { resultCode: "tx_success", ledger: got.ledger });
       if (got?.status === "FAILED")
@@ -220,6 +237,6 @@ export class StellarClient {
       if (Date.now() >= deadline) break;
       await sleep(this.pollIntervalMs);
     }
-    return this.toRecord((await existing())!); // still pending; caller may re-check later
+    return this.toRecord((await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0]); // still pending; caller may re-check later
   }
 }
