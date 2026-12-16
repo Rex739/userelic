@@ -8,6 +8,8 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import * as schema from "../src/db/schema.ts";
 import { migrationsFolder } from "../src/db/client.ts";
 import { syncRegistry } from "../src/registry/service.ts";
+import { StellarClient } from "../src/stellar/client.ts";
+import { SoroswapClient } from "../src/providers/soroswap.ts";
 import { StrKey } from "@stellar/stellar-sdk";
 
 export const TEST_USDC_CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -61,12 +63,13 @@ export async function testApp(over: Partial<Deps> = {}) {
   const config = over.config ?? testConfig;
   const db = over.db ?? (await testDb());
   await syncRegistry(db, config.network, { usdcTestnetContract: TEST_USDC_CONTRACT, evidence: [] });
+  const fetchFn = over.fetch ?? fakeFetch({});
   const app = buildApp({
-    fetch: fakeFetch({}),
     now: () => new Date(),
-    clients: {},
     db,
     ...over,
+    fetch: fetchFn,
+    clients: over.clients ?? { stellar: new StellarClient(config, fetchFn), soroswap: new SoroswapClient(config, fetchFn) },
     config,
   });
   await app.ready();

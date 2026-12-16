@@ -6,6 +6,14 @@ import type { FetchLike } from "./http.ts";
 import { AppError } from "./errors.ts";
 import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
+import { swapRoutes } from "./routes/swap.ts";
+import type { StellarClient } from "./stellar/client.ts";
+import type { SoroswapClient } from "./providers/soroswap.ts";
+
+export interface Clients {
+  stellar?: StellarClient;
+  soroswap?: SoroswapClient;
+}
 
 export interface Deps {
   config: Config;
@@ -13,7 +21,7 @@ export interface Deps {
   logger?: boolean | object; // Fastify logger option; default off
   fetch: FetchLike;
   now: () => Date;
-  clients: Record<string, unknown>; // filled by later tasks
+  clients: Clients; // later tasks add fields
 }
 
 export function buildApp(deps: Deps): FastifyInstance {
@@ -44,5 +52,6 @@ export function buildApp(deps: Deps): FastifyInstance {
 
   healthRoutes(app, deps);
   assetRoutes(app, deps);
+  swapRoutes(app, deps);
   return app;
 }

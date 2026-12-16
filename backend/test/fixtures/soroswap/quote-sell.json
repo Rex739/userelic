@@ -1,0 +1,14 @@
+{
+  "assetIn": "CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL",
+  "amountIn": 1000000000000000000,
+  "assetOut": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+  "amountOut": 1012345,
+  "otherAmountThreshold": 1002221,
+  "priceImpactPct": "0.8",
+  "platform": "router",
+  "routePlan": [
+    { "swapInfo": { "protocol": "soroswap", "path": ["CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL", "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"] }, "percent": "100" }
+  ],
+  "tradeType": "EXACT_IN",
+  "rawTrade": { "distribution": [] }
+}
