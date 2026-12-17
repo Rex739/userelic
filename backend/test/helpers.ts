@@ -50,6 +50,7 @@ export const testConfig: Config = {
   horizonUrl: "https://horizon-testnet.stellar.org",
   templarBaseUrl: "https://api.templarfi.org/v1",
   soroswapBaseUrl: "https://api.soroswap.finance",
+  nearRpcUrl: "https://rpc.mainnet.near.org",
 };
 
 export async function testDb(): Promise<Db> {

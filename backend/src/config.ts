@@ -10,6 +10,8 @@ export interface Config {
   templarApiKey?: string;
   templarBaseUrl: string;
   soroswapBaseUrl: string;
+  /** NEAR RPC used only for a recent block hash (universal-account creation). Templar runs on NEAR mainnet. */
+  nearRpcUrl: string;
 }
 
 export class ConfigError extends Error {
@@ -42,5 +44,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     templarApiKey: env.TEMPLAR_API_KEY || undefined,
     templarBaseUrl: env.TEMPLAR_BASE_URL || "https://api.templarfi.org/v1",
     soroswapBaseUrl: env.SOROSWAP_BASE_URL || "https://api.soroswap.finance",
+    nearRpcUrl: env.NEAR_RPC_URL || "https://rpc.mainnet.near.org",
   };
 }

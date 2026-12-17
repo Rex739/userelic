@@ -1,14 +1,20 @@
+import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.ts";
 import type { RouteState } from "../db/schema.ts";
-import { AppError } from "../errors.ts";
+import { AppError, badRequest } from "../errors.ts";
+import { isStellarAccount } from "../http.ts";
 import { toMarketView } from "../providers/templar.ts";
 import { registry } from "../registry/service.ts";
+import { AccountService } from "../templar/account.ts";
+
+const AccountBody = Type.Object({ address: Type.String() });
+const notConfigured = () => new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: "templar" });
 
 export function lendingRoutes(app: FastifyInstance, deps: Deps) {
   app.get("/v1/lending/markets", async () => {
     const templar = deps.clients.templar;
-    if (!templar) throw new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: "templar" });
+    if (!templar) throw notConfigured();
     const markets = [];
     for (const m of await templar.markets()) {
       if (m.status !== undefined && m.status !== "active") continue;
@@ -24,5 +30,14 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
       markets.push({ ...view, state });
     }
     return { markets };
+  });
+
+  // Universal account for a Stellar key: exists, or the SEP-53 create message to sign (Task 11 wraps this in a flow).
+  app.post("/v1/lending/account", { schema: { body: AccountBody } }, async (req) => {
+    const { address } = req.body as { address: string };
+    if (!isStellarAccount(address)) throw badRequest("invalid_address", "expected a Stellar G... account address");
+    const templar = deps.clients.templar;
+    if (!templar) throw notConfigured();
+    return new AccountService(templar, deps.config, deps.fetch).ensure(deps.db, address);
   });
 }
