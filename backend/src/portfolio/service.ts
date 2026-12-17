@@ -84,7 +84,7 @@ export class PortfolioService {
       (e) => this.d.log?.("price source failed", e))
       .value(holdings.map((h) => ({ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals })));
     const lendingPositions = (await this.d.positions?.positions(address)) ?? [];
-    return { address, network: this.d.config.network, holdings, lendingPositions, openFlows: await openFlowViews(db, address), valuation };
+    return { address, network: this.d.config.network, holdings, lendingPositions, openFlows: await openFlowViews(db, address, this.d.now()), valuation };
   }
 }
 

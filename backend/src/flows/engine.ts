@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import {
-  Account, Asset, Memo, Operation, StrKey, TransactionBuilder,
+  Account, Asset, Keypair, Memo, Operation, StrKey, TransactionBuilder,
 } from "@stellar/stellar-sdk";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
@@ -28,7 +28,7 @@ import { registry } from "../registry/service.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
 import type { StellarClient } from "../stellar/client.ts";
 import { AccountService } from "../templar/account.ts";
-import { base58Encode, buildExecuteMessage, buildExecutePayload } from "../templar/sep53.ts";
+import { base58Encode, buildExecuteMessage, buildExecutePayload, sep53Digest } from "../templar/sep53.ts";
 import type { ExecutionParameters, NearTx } from "../templar/sep53.ts";
 import { planFlow } from "./plans.ts";
 import type { FlowParams, FlowType, PrepareStepKind } from "./plans.ts";
@@ -51,6 +51,8 @@ export interface FlowView {
   currentStep: number;
   steps: FlowStepView[];
 }
+
+export interface AdvanceOptions { wait?: boolean; refresh?: boolean }
 
 export interface EngineDeps {
   config: Config;
@@ -117,29 +119,48 @@ export function assertMemoDepositable(asset: { id: string; code: string; kind: s
       `${asset.code} is a Soroban token: a bridge deposit needs a memo, which Soroban transactions cannot carry`, { assetId: asset.id });
 }
 
-export function toView(flow: FlowRow, steps: StepRow[]): FlowView {
+/** `now` marks a signing payload past its expiresAt with `expired: true` (refresh with POST /v1/flows/:id/refresh). */
+const MAX_PREVIOUS = 10;
+const remember = (list: unknown, item: unknown): string[] =>
+  [...(Array.isArray(list) ? (list as string[]) : []), ...(typeof item === "string" ? [item] : [])].slice(-MAX_PREVIOUS);
+
+/** Does `signatureBase64` sign one of the step's earlier (replaced) messages? */
+function signsPrevious(address: string, input: Obj, signatureBase64: string): boolean {
+  const digests = Array.isArray(input.previousDigests) ? (input.previousDigests as string[]) : [];
+  const sig = Buffer.from(signatureBase64, "base64");
+  if (sig.length !== 64) return false;
+  const kp = Keypair.fromPublicKey(address);
+  return digests.some((d) => kp.verify(Buffer.from(d, "hex"), sig));
+}
+
+export function toView(flow: FlowRow, steps: StepRow[], now: Date = new Date()): FlowView {
+  const signingOf = (s: StepRow): Obj => {
+    const signing = s.signing as Obj;
+    const exp = signing.expiresAt;
+    return typeof exp === "string" && Date.parse(exp) <= now.getTime() ? { ...signing, expired: true } : signing;
+  };
   return {
     id: flow.id, type: flow.type, status: flow.status, currentStep: flow.currentStep,
     steps: steps.map((s) => ({
       position: s.position, kind: s.kind, status: s.status, description: s.description,
-      ...(s.status === "awaiting_signature" && s.signing ? { signing: s.signing as Obj } : {}),
+      ...(s.status === "awaiting_signature" && s.signing ? { signing: signingOf(s) } : {}),
       ...(s.result ? { result: s.result as Obj } : {}),
       ...(s.error ? { error: s.error as StepError } : {}),
     })),
   };
 }
 
-async function loadViews(db: Db, rows: FlowRow[]): Promise<FlowView[]> {
+async function loadViews(db: Db, rows: FlowRow[], now?: Date): Promise<FlowView[]> {
   if (!rows.length) return [];
   const steps = await db.select().from(flowSteps).where(inArray(flowSteps.flowId, rows.map((r) => r.id))).orderBy(asc(flowSteps.position));
-  return rows.map((f) => toView(f, steps.filter((s) => s.flowId === f.id)));
+  return rows.map((f) => toView(f, steps.filter((s) => s.flowId === f.id), now));
 }
 
 /** Read-only views of an address's active flows, newest first (portfolio `openFlows`). */
-export async function openFlowViews(db: Db, address: string, limit = 20): Promise<FlowView[]> {
+export async function openFlowViews(db: Db, address: string, now?: Date, limit = 20): Promise<FlowView[]> {
   const rows = await db.select().from(flows).where(and(eq(flows.address, address), eq(flows.status, "active")))
     .orderBy(desc(flows.createdAt)).limit(limit);
-  return loadViews(db, rows);
+  return loadViews(db, rows, now);
 }
 
 /** Active flows whose current step is due for backend work (the worker's queue). */
@@ -211,12 +232,20 @@ export class FlowEngine {
     return this.advance(db, id);
   }
 
-  /** Run backend-only steps until one needs a signature, must wait (next_check_at), or the flow ends. */
-  async advance(db: Db, flowId: string): Promise<FlowView> {
-    return this.locked(db, flowId, async (tx, flow) => {
-      await this.run(tx, flow);
+  /**
+   * Run backend-only steps until one needs a signature, must wait (next_check_at), or the flow ends.
+   * - `wait: false` (GET, worker): if another caller holds the flow lock, return the read-only view at once instead
+   *   of queueing behind it (`FOR UPDATE SKIP LOCKED`).
+   * - `refresh: false` (GET, worker): never rebuild an expired signing payload (that costs proof-of-work or Horizon
+   *   reads); the view marks it `expired: true` and the client asks for a new one with an explicit refresh.
+   */
+  async advance(db: Db, flowId: string, opts: AdvanceOptions = {}): Promise<FlowView> {
+    const { wait = true, refresh = true } = opts;
+    const out = await this.locked(db, flowId, async (tx, flow) => {
+      await this.run(tx, flow, refresh);
       return this.viewOf(tx, flowId);
-    });
+    }, !wait);
+    return out ?? this.view(db, flowId);
   }
 
   /** Read a flow without running anything. */
@@ -224,7 +253,7 @@ export class FlowEngine {
     if (!UUID.test(flowId)) throw flowNotFound(flowId);
     const [flow] = await db.select().from(flows).where(eq(flows.id, flowId));
     if (!flow) throw flowNotFound(flowId);
-    return (await loadViews(db, [flow]))[0]!;
+    return (await loadViews(db, [flow], this.d.now()))[0]!;
   }
 
   /**
@@ -248,19 +277,35 @@ export class FlowEngine {
       let next: Obj;
       if (step.kind === "stellar_tx") {
         if (!hasXdr) throw conflict("unexpected_signature", "this step needs a signed Stellar transaction (signedXdr)", { kind: step.kind });
-        let hash: string;
+        let env: ReturnType<typeof TransactionBuilder.fromXDR>;
         try {
-          hash = Buffer.from(TransactionBuilder.fromXDR(body.signedXdr!, PASSPHRASE[this.d.config.network]).hash()).toString("hex");
+          env = TransactionBuilder.fromXDR(body.signedXdr!, PASSPHRASE[this.d.config.network]);
         } catch {
           throw badRequest("invalid_xdr", "could not parse transaction envelope");
         }
-        if (expired) throw conflict("signature_expired", "the transaction to sign has expired; fetch the flow for a new one");
+        const hashBytes = Buffer.from(env.hash());
+        const hash = hashBytes.toString("hex");
+        const previous = Array.isArray(input.previousTxHashes) ? (input.previousTxHashes as string[]) : [];
+        if (expired || previous.includes(hash))
+          throw conflict("signature_expired", "this transaction has expired and was replaced; fetch the flow for the new one");
         if (hash !== input.txHash) throw badRequest("signed_xdr_mismatch", "the signed transaction is not the one this step asked for");
+        // The hash does not cover signatures: require the source account's signature before committing anything.
+        const source = Keypair.fromPublicKey(flow.address);
+        if (!env.signatures.some((sig) => source.verify(hashBytes, Buffer.from(sig.signature.value))))
+          throw badRequest("invalid_signature", "the transaction is not signed by the flow's Stellar account");
         next = { ...input, signedXdr: body.signedXdr };
       } else if (step.kind === "ua_sign") {
         if (!hasSig) throw conflict("unexpected_signature", "this step needs a SEP-53 message signature (signature)", { kind: step.kind });
-        if (expired) throw conflict("signature_expired", "the message to sign has expired; fetch the flow for a new one");
-        next = { ...input, payload: buildExecutePayload(flow.address, String(signing.message), body.signature!) };
+        if (expired) throw conflict("signature_expired", "the message to sign has expired; refresh the flow for a new one");
+        let payload: string;
+        try {
+          payload = buildExecutePayload(flow.address, String(signing.message), body.signature!);
+        } catch (e) {
+          if (e instanceof AppError && e.code === "invalid_signature" && signsPrevious(flow.address, input, body.signature!))
+            throw conflict("signature_expired", "this signature is for a message that expired and was replaced; sign the current one");
+          throw e;
+        }
+        next = { ...input, payload };
       } else {
         throw conflict("unexpected_signature", "this step does not take a signature", { kind: step.kind });
       }
@@ -271,19 +316,27 @@ export class FlowEngine {
 
   // ---- locking and persistence ----
 
-  private async locked<T>(db: Db, flowId: string, fn: (tx: Db, flow: FlowRow) => Promise<T>): Promise<T> {
+  /** Run `fn` holding the flow row lock. With `skip`, returns undefined instead of waiting when the lock is taken. */
+  private async locked<T>(db: Db, flowId: string, fn: (tx: Db, flow: FlowRow) => Promise<T>, skip = false): Promise<T | undefined> {
     if (!UUID.test(flowId)) throw flowNotFound(flowId);
     return db.transaction(async (t) => {
       const tx = t as unknown as Db;
-      const [flow] = await tx.select().from(flows).where(eq(flows.id, flowId)).for("update");
+      const flow = await this.acquire(tx, flowId, skip);
+      if (flow === "locked") return undefined; // absent or held by someone else; the caller's view() tells which
       if (!flow) throw flowNotFound(flowId);
       return fn(tx, flow);
     });
   }
 
+  /** `SELECT … FOR UPDATE [SKIP LOCKED]` on the flow row. With `skip`, an empty result is reported as "locked". */
+  protected async acquire(tx: Db, flowId: string, skip: boolean): Promise<FlowRow | "locked" | undefined> {
+    const [flow] = await tx.select().from(flows).where(eq(flows.id, flowId)).for("update", skip ? { skipLocked: true } : undefined);
+    return flow ?? (skip ? "locked" : undefined);
+  }
+
   private async viewOf(tx: Db, flowId: string): Promise<FlowView> {
     const [flow] = await tx.select().from(flows).where(eq(flows.id, flowId));
-    return (await loadViews(tx, [flow!]))[0]!;
+    return (await loadViews(tx, [flow!], this.d.now()))[0]!;
   }
 
   private async stepAt(tx: Db, flowId: string, position: number): Promise<StepRow | undefined> {
@@ -310,7 +363,7 @@ export class FlowEngine {
 
   // ---- the loop ----
 
-  private async run(tx: Db, start: FlowRow): Promise<void> {
+  private async run(tx: Db, start: FlowRow, refresh: boolean): Promise<void> {
     let flow = start;
     for (let i = 0; i < MAX_LOOP && flow.status === "active"; i++) {
       const step = await this.stepAt(tx, flow.id, flow.currentStep);
@@ -320,9 +373,10 @@ export class FlowEngine {
       const now = this.d.now();
       if (step.nextCheckAt && step.nextCheckAt > now) return;
       if (step.status === "awaiting_signature") {
-        // A signing payload with an expiry (create message block reference, Stellar time bounds) is rebuilt once stale.
+        // A signing payload with an expiry (create message block reference, Stellar time bounds) is rebuilt once
+        // stale, but only on an explicit refresh/sign/start, never on a read.
         const exp = (step.signing as Obj | null)?.expiresAt;
-        if (typeof exp !== "string" || Date.parse(exp) > now.getTime()) return;
+        if (!refresh || typeof exp !== "string" || Date.parse(exp) > now.getTime()) return;
       }
       if (!(await this.guard(tx, step, (sp) => this.execute(sp, flow, step)))) {
         const after = await this.stepAt(tx, flow.id, flow.currentStep);
@@ -422,7 +476,10 @@ export class FlowEngine {
     })).build();
     await this.updateStep(tx, step, {
       status: "awaiting_signature", nextCheckAt: null,
-      input: { ...input, baseline, depositAddress: dep.address, memo: dep.memo, txHash: Buffer.from(built.hash()).toString("hex") },
+      input: {
+        ...input, baseline, depositAddress: dep.address, memo: dep.memo, txHash: Buffer.from(built.hash()).toString("hex"),
+        ...(input.txHash ? { previousTxHashes: remember(input.previousTxHashes, input.txHash) } : {}),
+      },
       signing: {
         kind: "stellar_tx", xdr: built.toXDR(), networkPassphrase: passphrase, description: step.description,
         expiresAt: new Date((maxTime - REBUILD_MARGIN_SEC) * 1000).toISOString(),
@@ -469,7 +526,11 @@ export class FlowEngine {
       const txs = [parseJsonRaw(String(input.txJson)) as NearTx];
       signing = { kind: "sep53_message", message: buildExecuteMessage(ep.parameters as ExecutionParameters, accountId, txs), description: step.description };
     }
-    await this.updateStep(tx, step, { status: "awaiting_signature", signing, nextCheckAt: null });
+    const old = (step.signing as Obj | null)?.message;
+    await this.updateStep(tx, step, {
+      status: "awaiting_signature", signing, nextCheckAt: null,
+      ...(typeof old === "string" ? { input: { ...input, previousDigests: remember(input.previousDigests, sep53Digest(old).toString("hex")) } } : {}),
+    });
   }
 
   /** Send (or replay) the stored payload under the step's idempotency key. */
@@ -564,7 +625,11 @@ export class FlowEngine {
   }
 
   private async waitWithdraw(tx: Db, step: StepRow): Promise<void> {
+    // The hash must come from a ua_sign expanded by THIS withdrawal's prepare, never an earlier step's.
+    const prep = await this.before(tx, step, "prepare");
     const sent = await this.before(tx, step, "ua_sign");
+    if (!prep || Number((prep.result as Obj | null)?.transactions ?? 0) === 0 || !sent || sent.position < prep.position)
+      return this.updateStep(tx, step, { status: "failed", nextCheckAt: null, error: { code: "withdrawal_not_prepared", message: "the bridge returned no withdrawal transaction to sign" } });
     const hashes = ((sent?.result ?? {}) as Obj).txHashes;
     const hash = Array.isArray(hashes) ? hashes[hashes.length - 1] : undefined;
     if (typeof hash !== "string")

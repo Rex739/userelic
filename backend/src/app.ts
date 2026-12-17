@@ -68,7 +68,6 @@ export function buildApp(deps: Deps): FastifyInstance {
   swapRoutes(app, deps);
   portfolioRoutes(app, deps);
   liquidityRoutes(app, deps);
-  flowRoutes(app, deps);
   // Per-route limits only (routes opt in with config.rateLimit); Task 13 adds the global limiter. The limiter's
   // onRoute hook must exist before a limited route is declared, so those routes are registered after it.
   app.register(rateLimit, {
@@ -76,6 +75,9 @@ export function buildApp(deps: Deps): FastifyInstance {
     errorResponseBuilder: (_req, ctx) =>
       new AppError(429, "rate_limited", "too many requests; retry later", { limit: ctx.max, retryAfter: ctx.after }),
   });
-  app.register(async (scope) => lendingRoutes(scope, deps));
+  app.register(async (scope) => {
+    lendingRoutes(scope, deps);
+    flowRoutes(scope, deps);
+  });
   return app;
 }

@@ -8,7 +8,8 @@ export interface FlowWorker {
   timer: ReturnType<typeof setInterval>;
   /** One pass over the due flows (the interval calls this; exposed for tests). Overlapping passes are skipped. */
   tick(): Promise<void>;
-  stop(): void;
+  /** Stop the interval and wait for an in-flight pass to finish. */
+  stop(): Promise<void>;
 }
 
 /**
@@ -18,23 +19,32 @@ export interface FlowWorker {
 export function startWorker(o: {
   db: Db; engine: FlowEngine; now: () => Date; intervalMs?: number; log?: (msg: string, err: unknown) => void;
 }): FlowWorker {
-  let running = false;
+  let inFlight: Promise<void> | undefined;
   let stopped = false;
-  const tick = async () => {
-    if (running || stopped) return;
-    running = true;
+  const pass = async () => {
     try {
       for (const id of await dueFlowIds(o.db, o.now())) {
         if (stopped) break;
-        await o.engine.advance(o.db, id).catch((e) => o.log?.(`flow ${id}: advance failed`, e));
+        // Never queue behind a request holding the flow lock, and never rebuild signing payloads in the background.
+        await o.engine.advance(o.db, id, { wait: false, refresh: false }).catch((e) => o.log?.(`flow ${id}: advance failed`, e));
       }
     } catch (e) {
       o.log?.("flow worker pass failed", e);
-    } finally {
-      running = false;
     }
+  };
+  const tick = async () => {
+    if (inFlight || stopped) return;
+    inFlight = pass().finally(() => { inFlight = undefined; });
+    await inFlight;
   };
   const timer = setInterval(() => void tick(), o.intervalMs ?? WORKER_INTERVAL_MS);
   timer.unref();
-  return { timer, tick, stop: () => { stopped = true; clearInterval(timer); } };
+  return {
+    timer, tick,
+    stop: async () => {
+      stopped = true;
+      clearInterval(timer);
+      await inFlight;
+    },
+  };
 }

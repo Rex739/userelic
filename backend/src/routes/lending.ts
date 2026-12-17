@@ -58,7 +58,11 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   for (const type of ["deposit", "borrow", "repay", "withdraw"] as const) {
-    app.post(`/v1/lending/${type}`, { schema: { body: LendingBodySchema } }, async (req) => {
+    // Rate-limited like /account: starting a flow for an address without a universal account mines a proof-of-work.
+    app.post(`/v1/lending/${type}`, {
+      schema: { body: LendingBodySchema },
+      config: { rateLimit: { max: ACCOUNT_RATE_LIMIT_PER_MIN, timeWindow: 60_000 } },
+    }, async (req) => {
       const input = parseLendingBody(type, req.body as LendingBody);
       const templar = deps.clients.templar;
       if (!templar) throw notConfigured();

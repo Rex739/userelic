@@ -22,5 +22,5 @@ const now = () => new Date();
 const app = buildApp({ config, db, logger: true, fetch, now, clients });
 const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
 const worker = startWorker({ db, engine, now, log: (msg, err) => app.log.warn({ err }, msg) });
-app.addHook("onClose", async () => worker.stop());
+app.addHook("onClose", () => worker.stop());
 await app.listen({ port: config.port, host: "0.0.0.0" });

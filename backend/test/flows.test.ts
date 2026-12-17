@@ -479,11 +479,28 @@ test("POST /v1/lending/account starts an account flow; a stale create message is
   assert.equal(late.json().error.code, "signature_expired");
   assert.equal(w.submits().length, 0);
 
-  const f = (await w.get(`/v1/flows/${body.flowId}`)).json();
-  assert.equal(f.type, "account");
+  // GET does not mine a new proof-of-work: it shows the stale message marked expired.
+  const nearCalls = () => w.inner.calls.filter((r) => r.url.startsWith(NEAR)).length;
+  const before = nearCalls();
+  const g = (await w.get(`/v1/flows/${body.flowId}`)).json();
+  assert.equal(g.type, "account");
+  assert.equal(current(g).signing.message, stale);
+  assert.equal(current(g).signing.expired, true);
+  assert.equal(nearCalls(), before);
+
+  // An explicit refresh regenerates it.
+  const f = (await w.post(`/v1/flows/${body.flowId}/refresh`, {})).json();
   const fresh = current(f).signing.message;
   assert.notEqual(fresh, stale);
+  assert.equal(current(f).signing.expired, undefined);
   assert.ok(Date.parse(current(f).signing.expiresAt) > w.clock.ms);
+  assert.equal(nearCalls(), before + 1);
+
+  // A signature over the replaced message is 409 signature_expired, not invalid_signature.
+  const old = await w.post(`/v1/flows/${body.flowId}/sign`, { signature: w.sep53(stale) });
+  assert.equal(old.statusCode, 409, old.body);
+  assert.equal(old.json().error.code, "signature_expired");
+  assert.equal(w.submits().length, 0);
   w.s.exists = true;
   const done = (await w.post(`/v1/flows/${body.flowId}/sign`, { signature: w.sep53(fresh) })).json();
   assert.equal(done.status, "succeeded");
@@ -562,12 +579,132 @@ test("worker tick advances due flows; the interval is unref'd and stops", async 
   try {
     assert.equal(worker.timer.hasRef(), false);
     await worker.tick();
-    const f = await w.engine().advance(w.db, v.id);
+    // Read-only view: whatever changed was done by the worker pass itself.
+    const f = await w.engine().view(w.db, v.id);
     assert.equal(f.steps[1]!.status, "succeeded");
     assert.equal(w.submits().length, 2);
+    assert.equal(f.currentStep, 3); // it also ran the bridge withdraw prepare
   } finally {
-    worker.stop();
+    await worker.stop();
   }
+});
+
+test("worker stop() waits for an in-flight pass", async () => {
+  const w = await world();
+  const v = await startWithdraw(w);
+  w.s.submit = () => Response.json(fx("submission-202"), { status: 202 });
+  await signCurrent(w, v);
+  w.clock.ms += 10_000;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  w.s.submit = () => new Response(new ReadableStream({
+    async start(c) { await gate; c.enqueue(new TextEncoder().encode(JSON.stringify(fx("submission-200")))); c.close(); },
+  }), { headers: { "content-type": "application/json" } });
+  const worker = startWorker({ db: w.db, engine: w.engine(), now: () => new Date(w.clock.ms), intervalMs: 5_000 });
+  const pass = worker.tick();
+  await new Promise((r) => setTimeout(r, 50));
+  let stopped = false;
+  const stopping = worker.stop().then(() => { stopped = true; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(stopped, false); // still waiting on the relayer
+  release();
+  await stopping;
+  await pass;
+  assert.equal((await w.engine().view(w.db, v.id)).steps[1]!.status, "succeeded");
+});
+
+test("GET and the worker never queue behind a held flow lock: they return the stored view (SKIP LOCKED seam)", async () => {
+  // PGlite runs one transaction at a time, so a second connection holding the row lock cannot be staged; the
+  // fallback is exercised through the engine's lock seam reporting the row as locked.
+  const w = await world();
+  const v = await startWithdraw(w);
+  w.s.submit = () => Response.json(fx("submission-202"), { status: 202 });
+  await signCurrent(w, v);
+  w.s.submit = () => fx("submission-200");
+  w.clock.ms += 10_000; // the submitted step is due
+  class Held extends FlowEngine {
+    protected override async acquire(tx: Db, flowId: string, skip: boolean) {
+      return skip ? "locked" as const : super.acquire(tx, flowId, skip);
+    }
+  }
+  const held = new Held({ config: cfg, templar: new TemplarClient(cfg, w.ff), stellar: undefined, fetch: w.ff, now: () => new Date(w.clock.ms) });
+  const view = await held.advance(w.db, v.id, { wait: false });
+  assert.equal(view.steps[1]!.status, "submitted");
+  assert.equal(w.submits().length, 1); // no second relayer call
+  await assert.rejects(held.advance(w.db, "00000000-0000-4000-8000-000000000000", { wait: false }), { code: "flow_not_found" });
+  const worker = startWorker({ db: w.db, engine: held, now: () => new Date(w.clock.ms) });
+  await worker.tick();
+  await worker.stop();
+  assert.equal(w.submits().length, 1);
+  // A blocking caller (sign/refresh) still takes the lock and runs.
+  assert.equal((await held.advance(w.db, v.id)).steps[1]!.status, "succeeded");
+  // The real SKIP LOCKED query runs on GET when nobody holds the lock.
+  w.s.submit = () => fx("submission-200");
+  assert.equal((await w.get(`/v1/flows/${v.id}`)).statusCode, 200);
+});
+
+test("an unsigned or wrongly signed XDR is 400 and leaves the step awaiting its signature", async () => {
+  const w = await world();
+  const v = (await w.post("/v1/lending/deposit", { address: w.G, marketId: CMARKET, amount: CCOLL })).json();
+  const unsigned = v.steps[0].signing.xdr;
+  const wrong = TransactionBuilder.fromXDR(unsigned, Networks.PUBLIC) as Transaction;
+  wrong.sign(Keypair.random());
+  for (const xdr of [unsigned, wrong.toXDR()]) {
+    const res = await w.post(`/v1/flows/${v.id}/sign`, { signedXdr: xdr });
+    assert.equal(res.statusCode, 400, res.body);
+    assert.equal(res.json().error.code, "invalid_signature");
+  }
+  const f = (await w.get(`/v1/flows/${v.id}`)).json();
+  assert.equal(f.status, "active");
+  assert.equal(f.steps[0].status, "awaiting_signature");
+  assert.equal(w.rpcCalls.filter((m) => m === "sendTransaction").length, 0);
+});
+
+test("an expired Stellar transaction: GET marks it expired, refresh rebuilds it, the old one is 409 signature_expired", async () => {
+  const w = await world();
+  const v = (await w.post("/v1/lending/deposit", { address: w.G, marketId: CMARKET, amount: CCOLL })).json();
+  const oldSigned = w.signXdr(v.steps[0].signing.xdr);
+  w.clock.ms += 15 * 60_000;
+  const horizon = () => w.inner.calls.filter((r) => r.url.startsWith(HZ)).length;
+  const h0 = horizon();
+  const g = (await w.get(`/v1/flows/${v.id}`)).json();
+  assert.equal(g.steps[0].signing.expired, true);
+  assert.equal(g.steps[0].signing.xdr, v.steps[0].signing.xdr);
+  assert.equal(horizon(), h0); // not rebuilt by a read
+  const r = (await w.post(`/v1/flows/${v.id}/refresh`, {})).json();
+  assert.notEqual(r.steps[0].signing.xdr, v.steps[0].signing.xdr);
+  const res = await w.post(`/v1/flows/${v.id}/sign`, { signedXdr: oldSigned });
+  assert.equal(res.statusCode, 409, res.body);
+  assert.equal(res.json().error.code, "signature_expired");
+  const ok = await w.post(`/v1/flows/${v.id}/sign`, { signedXdr: w.signXdr(r.steps[0].signing.xdr) });
+  assert.equal(ok.json().steps[0].status, "succeeded");
+});
+
+test("lending POST routes and flow refresh are rate-limited per IP (5/min): the 6th is 429 rate_limited", async () => {
+  const w = await world();
+  for (let i = 0; i < 5; i++) {
+    const res = await w.post("/v1/lending/withdraw", { address: w.G, marketId: MARKET, amount: COLLATERAL });
+    assert.equal(res.statusCode, 200, res.body);
+  }
+  const res = await w.post("/v1/lending/withdraw", { address: w.G, marketId: MARKET, amount: COLLATERAL });
+  assert.equal(res.statusCode, 429);
+  assert.equal(res.json().error.code, "rate_limited");
+  const id = "00000000-0000-4000-8000-000000000000";
+  for (let i = 0; i < 5; i++) assert.equal((await w.post(`/v1/flows/${id}/refresh`, {})).statusCode, 404);
+  assert.equal((await w.post(`/v1/flows/${id}/refresh`, {})).statusCode, 429);
+  assert.notEqual((await w.get(`/v1/flows/${id}`)).statusCode, 429); // reads are not limited by it
+});
+
+test("wait_withdraw fails when its prepare returned no transaction, instead of borrowing an earlier hash", async () => {
+  const w = await world();
+  w.s.withdraw = () => ({ bridgeFee: "0", serviceFee: "0", amountAfterFees: "0", transactions: [] });
+  const v = await startWithdraw(w);
+  const f = (await signCurrent(w, v)).json();
+  assert.equal(f.status, "failed");
+  const last = f.steps[f.steps.length - 1];
+  assert.equal(last.kind, "wait_withdraw");
+  assert.equal(last.error.code, "withdrawal_not_prepared");
+  assert.ok(!w.inner.calls.some((r) => r.url.startsWith(`${B}/bridge/withdraw/status`)));
 });
 
 test("portfolio openFlows lists the address's active flows", async () => {
