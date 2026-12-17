@@ -7,7 +7,9 @@ import { AppError } from "./errors.ts";
 import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
 import { portfolioRoutes } from "./routes/portfolio.ts";
+import { liquidityRoutes } from "./routes/liquidity.ts";
 import { swapRoutes } from "./routes/swap.ts";
+import type { BorrowQuoteSource } from "./liquidity/compare.ts";
 import type { PositionsSource } from "./portfolio/service.ts";
 import type { PriceSource } from "./valuation/service.ts";
 import type { StellarClient } from "./stellar/client.ts";
@@ -18,6 +20,7 @@ export interface Clients {
   soroswap?: SoroswapClient;
   prices?: PriceSource; // Task 9 wires the Templar implementations
   positions?: PositionsSource;
+  borrow?: BorrowQuoteSource;
 }
 
 export interface Deps {
@@ -59,5 +62,6 @@ export function buildApp(deps: Deps): FastifyInstance {
   assetRoutes(app, deps);
   swapRoutes(app, deps);
   portfolioRoutes(app, deps);
+  liquidityRoutes(app, deps);
   return app;
 }
