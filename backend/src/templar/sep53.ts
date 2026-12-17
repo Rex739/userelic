@@ -77,8 +77,8 @@ export const DOMAIN_NAME = "Templar Universal Account";
 export const DOMAIN_VERSION = "1.2.1";
 /** base58(keccak256(borsh((U64(0), U64(0))))) — the salt of every create message (lib.rs:301-305). */
 export const ZERO_SALT = "HTgbogYfkCZVd8UTYPj914t6gbfdvQbuXP31ZojHiwNs";
-/** Highest PoW difficulty we will mine server-side (2^24 expected hashes); above this the relayer config is suspect. */
-export const MAX_POW_DIFFICULTY = 24;
+/** Highest PoW difficulty we will mine server-side (2^20 expected hashes, cap 2^26); above this the relayer config is suspect. */
+export const MAX_POW_DIFFICULTY = 20;
 
 const U64 = /^(0|[1-9][0-9]{0,19})$/;
 const U128 = /^(0|[1-9][0-9]{0,38})$/;

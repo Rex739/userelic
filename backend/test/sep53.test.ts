@@ -132,13 +132,14 @@ test("solvePow finds a nonce with >= difficulty leading zero bits (difficulty 8)
 
 test("solvePow is capped and throws a clear AppError past the cap", async () => {
   await assert.rejects(solvePow("x,y", 20, { maxIterations: 10 }), (e: AppError) => e instanceof AppError && e.code === "pow_exhausted");
-  await assert.rejects(solvePow("x,y", 40), (e: AppError) => e instanceof AppError && e.code === "provider_unavailable");
+  await assert.rejects(solvePow("x,y", 21), (e: AppError) => e instanceof AppError && e.code === "provider_unavailable");
 });
 
 const UA: UaConfig = fx("ua-config");
 const BLOCK = "9fu4SxXiTpHH2VsmB2ZKejjtkyrUMY8BMjpS18JsCEfv";
 
 test("ZERO_SALT is base58(keccak256(borsh((0u64, 0u64)))) as fixed by the contract", () => {
+  // Derived offline: keccak-256 of 16 zero bytes (borsh of two zero u64s), base58-encoded (lib.rs:301-305).
   assert.equal(ZERO_SALT, "HTgbogYfkCZVd8UTYPj914t6gbfdvQbuXP31ZojHiwNs");
 });
 
@@ -240,4 +241,19 @@ test("POST /v1/lending/account without a templar key is 503 provider_not_configu
   assert.equal(res.statusCode, 503);
   assert.equal(res.json().error.code, "provider_not_configured");
   assert.equal(ff.calls.length, 0);
+});
+
+test("POST /v1/lending/account is rate-limited: the 6th request within a minute is 429 rate_limited", async () => {
+  const { app: a } = app(routes(true));
+  const server = await a;
+  for (let i = 0; i < 5; i++) {
+    const ok = await server.inject({ method: "POST", url: "/v1/lending/account", payload: { address: G } });
+    assert.equal(ok.statusCode, 200);
+  }
+  const res = await server.inject({ method: "POST", url: "/v1/lending/account", payload: { address: G } });
+  assert.equal(res.statusCode, 429);
+  assert.equal(res.json().error.code, "rate_limited");
+  // Other routes are not limited by it.
+  const markets = await server.inject({ method: "GET", url: "/v1/assets" });
+  assert.notEqual(markets.statusCode, 429);
 });

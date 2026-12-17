@@ -8,6 +8,7 @@ import { toMarketView } from "../providers/templar.ts";
 import { registry } from "../registry/service.ts";
 import { AccountService } from "../templar/account.ts";
 
+export const ACCOUNT_RATE_LIMIT_PER_MIN = 5;
 const AccountBody = Type.Object({ address: Type.String() });
 const notConfigured = () => new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: "templar" });
 
@@ -33,7 +34,11 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // Universal account for a Stellar key: exists, or the SEP-53 create message to sign (Task 11 wraps this in a flow).
-  app.post("/v1/lending/account", { schema: { body: AccountBody } }, async (req) => {
+  // Rate-limited: a missing account costs ~2^17 server-side hashes of proof-of-work.
+  app.post("/v1/lending/account", {
+    schema: { body: AccountBody },
+    config: { rateLimit: { max: ACCOUNT_RATE_LIMIT_PER_MIN, timeWindow: 60_000 } },
+  }, async (req) => {
     const { address } = req.body as { address: string };
     if (!isStellarAccount(address)) throw badRequest("invalid_address", "expected a Stellar G... account address");
     const templar = deps.clients.templar;
