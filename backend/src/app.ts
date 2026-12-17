@@ -6,13 +6,18 @@ import type { FetchLike } from "./http.ts";
 import { AppError } from "./errors.ts";
 import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
+import { portfolioRoutes } from "./routes/portfolio.ts";
 import { swapRoutes } from "./routes/swap.ts";
+import type { PositionsSource } from "./portfolio/service.ts";
+import type { PriceSource } from "./valuation/service.ts";
 import type { StellarClient } from "./stellar/client.ts";
 import type { SoroswapClient } from "./providers/soroswap.ts";
 
 export interface Clients {
   stellar?: StellarClient;
   soroswap?: SoroswapClient;
+  prices?: PriceSource; // Task 9 wires the Templar implementations
+  positions?: PositionsSource;
 }
 
 export interface Deps {
@@ -53,5 +58,6 @@ export function buildApp(deps: Deps): FastifyInstance {
   healthRoutes(app, deps);
   assetRoutes(app, deps);
   swapRoutes(app, deps);
+  portfolioRoutes(app, deps);
   return app;
 }
