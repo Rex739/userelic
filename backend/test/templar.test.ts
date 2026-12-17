@@ -1,0 +1,243 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { TemplarClient, TemplarPositionsSource } from "../src/providers/templar.ts";
+import { fakeFetch, testApp, testConfig } from "./helpers.ts";
+import type { Config } from "../src/config.ts";
+
+const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/templar/${n}.json`, import.meta.url), "utf8"));
+const B = "https://api.templarfi.org/v1";
+const cfg: Config = { ...testConfig, network: "mainnet", templarApiKey: "tk_test" };
+const G = "GB7XCTZULCHNLI2TX3P7V2DWEUJZ5QG2JRGFD6M37JOOATNECNRCWTRK";
+const ACCT = "9bcb082caf66.user0.tmplr.near";
+const JAAA = "stellar:CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL";
+const USDC = "stellar:CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+const MARKET = "ixlmdejaaa-ixlmusdc-1.v1.tmplr.near";
+const JAAA_T = "nep245:v2_1.omni.hot.tg:1100_111bzQBB66Lr9d7WU1sDna78SqG5x1ZraFjkpPdiYXjHFRnZJUhuV";
+
+const last = (ff: ReturnType<typeof fakeFetch>) => ff.calls[ff.calls.length - 1]!;
+const client = (routes: Parameters<typeof fakeFetch>[0]) => {
+  const ff = fakeFetch(routes);
+  return { ff, c: new TemplarClient(cfg, ff) };
+};
+
+test("every read method hits the exact path, method and X-API-Key header", async () => {
+  const { ff, c } = client({
+    [`GET ${B}/markets`]: () => fx("markets"),
+    [`GET ${B}/markets/${MARKET}`]: () => fx("market-dejaaa-1"),
+    [`GET ${B}/accounts/${ACCT}/positions`]: () => fx("positions"),
+    [`GET ${B}/prices`]: () => fx("prices"),
+    [`GET ${B}/bridge/deposit/address`]: () => fx("deposit-address"),
+    [`GET ${B}/bridge/deposit/status`]: () => fx("deposit-status"),
+    [`GET ${B}/bridge/withdraw/estimate`]: () => fx("withdraw-estimate"),
+    [`GET ${B}/bridge/withdraw/status`]: () => ({ status: "COMPLETED", withdrawalHash: "h" }),
+    [`GET ${B}/relay/universal-account/config`]: () => fx("ua-config"),
+    [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () => fx("ua-state"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account/keys/Sep53%3A${G}/execution-parameters`]: () => fx("execution-parameters"),
+    [`GET ${B}/relay/submissions/abc`]: () => fx("submission-200"),
+  });
+  const cases: [string, () => Promise<unknown>, string, Record<string, string>][] = [
+    ["markets", () => c.markets(), "/markets", { limit: "100" }],
+    ["market", () => c.market(MARKET), `/markets/${MARKET}`, {}],
+    ["positions", () => c.positions(ACCT), `/accounts/${ACCT}/positions`, {}],
+    ["prices", () => c.prices([JAAA]), "/prices", { assetIds: JAAA_T }],
+    ["depositAddress", () => c.depositAddress(ACCT), "/bridge/deposit/address", { accountId: ACCT, chain: "stellar:mainnet", depositMode: "MEMO" }],
+    ["depositStatus", () => c.depositStatus(ACCT), "/bridge/deposit/status", { accountId: ACCT, chain: "stellar:mainnet" }],
+    ["withdrawEstimate", () => c.withdrawEstimate({ chain: "stellar:mainnet", token: "t", address: G }), "/bridge/withdraw/estimate", { chain: "stellar:mainnet", token: "t", address: G }],
+    ["withdrawStatus", () => c.withdrawStatus({ withdrawalHash: "h" }), "/bridge/withdraw/status", { withdrawalHash: "h" }],
+    ["uaConfig", () => c.uaConfig(), "/relay/universal-account/config", {}],
+    ["uaDerive", () => c.uaDerive(G), "/relay/universal-account", { type: "Sep53", key: G }],
+    ["executionParameters", () => c.executionParameters(ACCT, `Sep53:${G}`), `/relay/accounts/${ACCT}/universal-account/keys/Sep53%3A${G}/execution-parameters`, {}],
+    ["submission", () => c.submission("abc"), "/relay/submissions/abc", {}],
+  ];
+  for (const [name, run, path, query] of cases) {
+    const before = ff.calls.length;
+    await run();
+    const req = ff.calls[before]!;
+    const u = new URL(req.url);
+    assert.equal(req.method, "GET", name);
+    assert.equal(u.pathname, `/v1${path}`, name);
+    assert.equal(req.headers.get("x-api-key"), "tk_test", name);
+    for (const [k, v] of Object.entries(query)) assert.equal(u.searchParams.get(k), v, `${name} ${k}`);
+  }
+  assert.deepEqual(ff.unmatched, []);
+});
+
+test("depositAddress returns address and memo", async () => {
+  const { c } = client({ [`GET ${B}/bridge/deposit/address`]: () => fx("deposit-address") });
+  assert.deepEqual(await c.depositAddress(ACCT), { address: fx("deposit-address").address, memo: "1234567890abcdef" });
+});
+
+test("prepare posts to each lending path with authMethod universal", async () => {
+  const paths = {
+    borrow: "/lending/borrow/prepare",
+    repay: "/lending/borrow/repay/prepare",
+    collateral_deposit: "/lending/borrow/collateral/deposit/prepare",
+    collateral_withdraw: "/lending/borrow/collateral/withdraw/prepare",
+  } as const;
+  const { ff, c } = client(Object.fromEntries(Object.values(paths).map((p) => [`POST ${B}${p}`, () => fx("borrow-prepare")])));
+  for (const [kind, path] of Object.entries(paths)) {
+    const r = await c.prepare(kind as keyof typeof paths, { marketContract: MARKET, authMethod: "wallet", borrowAmount: "1" });
+    const req = last(ff);
+    assert.equal(req.method, "POST");
+    assert.equal(new URL(req.url).pathname, `/v1${path}`);
+    assert.equal(req.headers.get("x-api-key"), "tk_test");
+    const body = await req.clone().json();
+    assert.equal(body.authMethod, "universal"); // always overridden
+    assert.equal(body.marketContract, MARKET);
+    assert.equal(r.transactions[0]!.receiverId, "v2_1.omni.hot.tg");
+    assert.equal(r.simulation!.estimatedGasCost, "90000000000000");
+  }
+});
+
+test("withdrawPrepare posts the body", async () => {
+  const { ff, c } = client({ [`POST ${B}/bridge/withdraw/prepare`]: () => ({ transactions: [] }) });
+  await c.withdrawPrepare({ accountId: ACCT, amount: "1" });
+  assert.equal(last(ff).method, "POST");
+  assert.deepEqual(await last(ff).clone().json(), { accountId: ACCT, amount: "1" });
+});
+
+test("submit: 200 maps outcome and tx hashes; wait=20, Idempotency-Key and body", async () => {
+  const { ff, c } = client({ [`POST ${B}/relay/submissions`]: () => fx("submission-200") });
+  const r = await c.submit({ kind: "ua_execute", payload: "e30=", storageDepositContracts: ["a.near"] }, "idem-1");
+  assert.deepEqual(r, {
+    id: "018f3c2a-0000-7000-8000-000000000001", outcome: "succeeded",
+    txHashes: ["3xK9WgB1r7YQfV2mZpL4NcTd8sHj5EaXu6ByRnQwPvKt", "9pQ4TnR8vLcW2ZmYb6XsHd3JgEa5FuKyNo1BrVtQwMxP"],
+  });
+  const req = last(ff);
+  assert.equal(req.method, "POST");
+  assert.equal(new URL(req.url).searchParams.get("wait"), "20");
+  assert.equal(req.headers.get("idempotency-key"), "idem-1");
+  assert.equal(req.headers.get("x-api-key"), "tk_test");
+  assert.deepEqual(await req.clone().json(), { kind: "ua_execute", payload: "e30=", storage_deposit_contracts: ["a.near"] });
+});
+
+test("submit: HTTP 202 maps to pending and the same idempotency key is passed on every retry", async () => {
+  const { ff, c } = client({
+    [`POST ${B}/relay/submissions`]: () => Response.json(fx("submission-202"), { status: 202, headers: { location: "/v1/relay/submissions/x" } }),
+  });
+  const a = await c.submit({ kind: "ua_execute", payload: "e30=" }, "idem-same");
+  const b = await c.submit({ kind: "ua_execute", payload: "e30=" }, "idem-same");
+  assert.equal(a.outcome, "pending");
+  assert.deepEqual(b, a);
+  assert.deepEqual(ff.calls.map((r) => r.headers.get("idempotency-key")), ["idem-same", "idem-same"]);
+});
+
+test("submit: 202 is pending even if the body claims a terminal outcome", async () => {
+  const { c } = client({ [`POST ${B}/relay/submissions`]: () => Response.json({ ...fx("submission-200"), outcome: "succeeded" }, { status: 202 }) });
+  assert.equal((await c.submit({ kind: "ua_create", payload: "e30=" }, "k")).outcome, "pending");
+});
+
+test("submit: unknown outcome from provider is provider_unavailable", async () => {
+  const { c } = client({ [`POST ${B}/relay/submissions`]: () => ({ ...fx("submission-200"), outcome: "weird" }) });
+  await assert.rejects(c.submit({ kind: "ua_create", payload: "e30=" }, "k"), { code: "provider_unavailable", status: 502 });
+});
+
+test("uaDerive reports exists from the account state read; 404 means not yet created", async () => {
+  const mk = (stateStatus: number) => client({
+    [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () =>
+      stateStatus === 200 ? fx("ua-state") : Response.json({ title: "Not Found", status: 404 }, { status: 404 }),
+  }).c;
+  assert.deepEqual(await mk(200).uaDerive(G), { accountId: ACCT, exists: true });
+  assert.deepEqual(await mk(404).uaDerive(G), { accountId: ACCT, exists: false });
+});
+
+test("provider 5xx and timeouts surface as provider_unavailable naming templar", async () => {
+  const { c } = client({ [`GET ${B}/markets`]: () => new Response("boom", { status: 503 }) });
+  await assert.rejects(c.markets(), (e: any) => e.status === 502 && e.code === "provider_unavailable" && e.details.provider === "templar");
+});
+
+test("client without an API key throws 503 provider_not_configured", async () => {
+  const c = new TemplarClient({ ...cfg, templarApiKey: undefined }, fakeFetch({}));
+  await assert.rejects(c.markets(), { status: 503, code: "provider_not_configured" });
+});
+
+test("prices maps templar ids to registry ids with exact decimal usd", async () => {
+  const { c } = client({ [`GET ${B}/prices`]: () => fx("prices") });
+  const m = await c.prices([JAAA, USDC, "stellar:CUNKNOWN"]);
+  assert.deepEqual([...m.keys()].sort(), [JAAA, USDC].sort());
+  const q = m.get(JAAA)!;
+  assert.equal(q.usd, "1.0234");
+  assert.equal(q.source, "templar:pyth");
+  assert.equal(q.at.toISOString(), new Date(1792613300 * 1000).toISOString());
+  assert.equal(m.get(USDC)!.usd, "1");
+});
+
+test("positions source: not-yet-created universal account yields no positions", async () => {
+  const { ff, c } = client({
+    [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () => Response.json({}, { status: 404 }),
+  });
+  assert.deepEqual(await new TemplarPositionsSource(c).positions(G), []);
+  assert.ok(!ff.calls.some((r) => r.url.includes("/positions")));
+});
+
+test("positions source maps borrow positions to registry ids", async () => {
+  const { c } = client({
+    [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () => fx("ua-state"),
+    [`GET ${B}/accounts/${ACCT}/positions`]: () => fx("positions"),
+  });
+  assert.deepEqual(await new TemplarPositionsSource(c).positions(G), [{
+    marketId: MARKET, collateralAssetId: JAAA, collateral: { amount: "100000000000000000000", decimals: 18 },
+    debtAssetId: USDC, debt: { amount: "7031840", decimals: 7 },
+  }]);
+});
+
+test("positions source: provider failure is a 502 AppError, never a raw Error", async () => {
+  const { c } = client({ [`GET ${B}/relay/universal-account`]: () => new Response("x", { status: 500 }) });
+  await assert.rejects(new TemplarPositionsSource(c).positions(G), { status: 502, code: "provider_unavailable" });
+});
+
+test("borrowOptions: markets with the asset as collateral and Stellar USDC as borrow asset", async () => {
+  const { c } = client({ [`GET ${B}/markets`]: () => fx("markets") });
+  const o = await c.borrowOptions(JAAA, 5n);
+  assert.deepEqual(o, [{
+    provider: "templar", marketId: MARKET, maxBorrow: 1289599991520n, aprPct: "8.13",
+    liquidationRatio: "1.05", availableLiquidity: 1289599991520n,
+  }]);
+  assert.deepEqual(await c.borrowOptions(USDC, 5n), []);
+});
+
+const mainnetApp = (routes: Parameters<typeof fakeFetch>[0], withKey = true) => {
+  const ff = fakeFetch(routes);
+  const config = withKey ? cfg : { ...cfg, templarApiKey: undefined };
+  return testApp({ config, fetch: ff, clients: withKey ? { templar: new TemplarClient(config, ff) } : {} });
+};
+
+test("GET /v1/lending/markets shows exact ratios, apr, state and caps", async () => {
+  const app = await mainnetApp({ [`GET ${B}/markets`]: () => fx("markets") });
+  const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
+  assert.equal(res.statusCode, 200);
+  const { markets } = res.json();
+  assert.equal(markets.length, 2);
+  const m = markets.find((x: any) => x.marketId === MARKET);
+  assert.deepEqual(m, {
+    provider: "templar", marketId: MARKET, collateralAssetId: JAAA, borrowAssetId: USDC,
+    maintenanceRatio: "1.07", liquidationRatio: "1.05", borrowAprPct: "8.13",
+    availableLiquidity: "1289599991520", minBorrow: "10000000",
+    oracle: { accountId: "lst.oracle.tmplr.near", kind: "lst" }, state: "unverified",
+  });
+  const x = markets.find((y: any) => y.marketId === "ixlm-ixlmusdc-1.v1.tmplr.near");
+  assert.equal(x.collateralAssetId, null); // unmapped collateral
+  assert.equal(x.state, "unverified");
+  assert.equal(x.liquidationRatio, "1.2"); // 38-digit ratio rounded exactly to 6 places
+  assert.equal(x.borrowAprPct, "0.000012"); // 1.2e-7 expanded without floats
+  assert.equal(x.minBorrow, null);
+});
+
+test("GET /v1/lending/markets without a templar key is 503 provider_not_configured", async () => {
+  const app = await mainnetApp({}, false);
+  const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.json().error.code, "provider_not_configured");
+});
+
+test("GET /v1/lending/markets upstream failure is 502 provider_unavailable", async () => {
+  const app = await mainnetApp({ [`GET ${B}/markets`]: () => new Response("x", { status: 500 }) });
+  const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.json().error.code, "provider_unavailable");
+});

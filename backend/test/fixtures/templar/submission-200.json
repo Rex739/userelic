@@ -1,0 +1,4 @@
+{ "id": "018f3c2a-0000-7000-8000-000000000001", "account_id": "9bcb082caf66.user0.tmplr.near", "kind": "ua_execute", "outcome": "succeeded",
+  "steps": [ { "kind": "storage_deposit", "outcome": "succeeded", "transaction_hash": "3xK9WgB1r7YQfV2mZpL4NcTd8sHj5EaXu6ByRnQwPvKt" }, { "kind": "ua_execute", "outcome": "succeeded", "transaction_hash": "9pQ4TnR8vLcW2ZmYb6XsHd3JgEa5FuKyNo1BrVtQwMxP", "gas_burnt_yocto": "1000000000000000000000" } ],
+  "charge": { "reserved_yocto": "12500000000000000000000", "charged_yocto": "9800000000000000000000" },
+  "created_at": "2026-12-16T10:15:00Z", "settled_at": "2026-12-16T10:15:03Z" }

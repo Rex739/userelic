@@ -9,7 +9,7 @@ export async function fetchJson(
   provider: string,
   url: string,
   init?: RequestInit,
-  opts: { timeoutMs?: number; retries?: number } = {},
+  opts: { timeoutMs?: number; retries?: number; onStatus?: (status: number) => void } = {},
 ): Promise<unknown> {
   const { timeoutMs = 10000, retries = 0 } = opts;
   const method = (init?.method ?? "GET").toUpperCase();
@@ -36,6 +36,7 @@ export async function fetchJson(
       throw new AppError(res.status === 404 ? 404 : 400, "provider_rejected",
         `${provider} rejected the request`, { provider, status: res.status, body });
     }
+    opts.onStatus?.(res.status);
     try {
       return parseJsonExact(text);
     } catch {

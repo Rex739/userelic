@@ -1,0 +1,1 @@
+{ "deposits": [ { "txHash": null, "chain": "stellar:mainnet", "defuseAssetId": "nep245:v2_1.omni.hot.tg:1100_111bzQBB65GxAPAVoxqmMcgYo5oS3txhqs1Uh1cgahKQUeTUq1TJu", "amount": "10000000", "decimals": 7, "status": "PENDING", "depositAddress": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN" } ] }

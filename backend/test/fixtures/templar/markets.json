@@ -1,0 +1,77 @@
+{
+  "data": [
+    {
+      "marketId": "ixlmdejaaa-ixlmusdc-1.v1.tmplr.near",
+      "registry": "v1.tmplr.near",
+      "version": "1.6.0",
+      "name": "deJAAA/USDC",
+      "collateralAsset": "nep245:v2_1.omni.hot.tg:1100_111bzQBB66Lr9d7WU1sDna78SqG5x1ZraFjkpPdiYXjHFRnZJUhuV",
+      "borrowAsset": "nep245:v2_1.omni.hot.tg:1100_111bzQBB65GxAPAVoxqmMcgYo5oS3txhqs1Uh1cgahKQUeTUq1TJu",
+      "configuration": {
+        "borrow_mcr_maintenance": "1.07",
+        "borrow_mcr_liquidation": "1.05",
+        "borrow_asset_maximum_usage_ratio": "0.99000000000000000000000000000000000001",
+        "borrow_range": { "minimum": "10000000", "maximum": null },
+        "yield_weights": { "supply": 4, "static": { "revenue.tmplr.near": 1 } }
+      },
+      "oracle": {
+        "accountId": "lst.oracle.tmplr.near",
+        "kind": "lst",
+        "pyth": { "oracleId": "pyth-oracle.near", "priceIds": {
+          "collateral": "c415de8d2eba7db216527dff4b60e8f3a5311c740dadb233e13e12547e226750",
+          "borrow": "eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a" } }
+      },
+      "status": "active",
+      "totalSupply": "14417379916021",
+      "totalSupplyUsd": 1441737.99,
+      "totalBorrow": "12983606125340",
+      "totalBorrowUsd": 1298360.61,
+      "totalCollateral": "342250719009900000000000",
+      "totalCollateralUsd": 10267521.57,
+      "supplyApy": 0.0586,
+      "borrowApy": 0.0813,
+      "utilizationRate": 0.9006,
+      "availableLiquidity": "1289599991520",
+      "availableLiquidityUsd": 128960,
+      "borrowLiquidity": {
+        "available": "1289599991520", "availableUsd": 128960,
+        "withdrawalQueueDepth": "0", "withdrawalQueueDepthUsd": 0, "withdrawalQueueLength": 0,
+        "pendingSupply": "0", "maxBorrowLimit": null, "maxBorrowLimitUsd": null
+      }
+    },
+    {
+      "marketId": "ixlm-ixlmusdc-1.v1.tmplr.near",
+      "registry": "v1.tmplr.near",
+      "version": "1.6.0",
+      "name": "XLM/USDC",
+      "collateralAsset": "nep245:v2_1.omni.hot.tg:1100_111bzQBB5v7AhLyPMDwS8uJgQV24KaAPXtwyVWu2KXbbfQU6NXRCz",
+      "borrowAsset": "nep245:v2_1.omni.hot.tg:1100_111bzQBB65GxAPAVoxqmMcgYo5oS3txhqs1Uh1cgahKQUeTUq1TJu",
+      "configuration": {
+        "borrow_mcr_maintenance": "1.25",
+        "borrow_mcr_liquidation": "1.19999999999999999999999999999999999999"
+      },
+      "oracle": { "accountId": "pyth-oracle.near", "kind": "pyth", "pyth": null },
+      "status": "active",
+      "totalSupply": "14417379916021",
+      "totalSupplyUsd": 1441737.99,
+      "totalBorrow": "12983606125340",
+      "totalBorrowUsd": 1298360.61,
+      "totalCollateral": "342250719009900",
+      "totalCollateralUsd": 10267521.57,
+      "supplyApy": 0.0586,
+      "borrowApy": 0.00000012,
+      "utilizationRate": 0.9006,
+      "availableLiquidity": "500000000",
+      "availableLiquidityUsd": 50,
+      "borrowLiquidity": {
+        "available": "500000000", "availableUsd": 50,
+        "withdrawalQueueDepth": "0", "withdrawalQueueDepthUsd": 0, "withdrawalQueueLength": 0,
+        "pendingSupply": "0", "maxBorrowLimit": "200000000", "maxBorrowLimitUsd": 20
+      }
+    }
+  ],
+  "unavailable": [],
+  "registries": [{ "registry": "v1.tmplr.near", "status": "ok" }],
+  "pagination": { "limit": 100, "count": 2, "nextCursor": null, "hasMore": false, "total": 2 },
+  "meta": { "timestamp": 1792613316, "cached": false, "cacheExpiry": 1792613336 }
+}

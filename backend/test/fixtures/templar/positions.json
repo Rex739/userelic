@@ -1,0 +1,18 @@
+{ "data": {
+  "account": "9bcb082caf66.user0.tmplr.near",
+  "supplyPositions": [],
+  "borrowPositions": [ {
+    "marketId": "ixlmdejaaa-ixlmusdc-1.v1.tmplr.near",
+    "assetId": "nep245:v2_1.omni.hot.tg:1100_111bzQBB65GxAPAVoxqmMcgYo5oS3txhqs1Uh1cgahKQUeTUq1TJu",
+    "balance": "6900000", "balanceFormatted": "0.690000", "balanceUsd": 0.69,
+    "fees": "42", "interestAccrued": "131798", "interestAccruedUsd": 0.01,
+    "debt": "7031840", "debtUsd": 0.7,
+    "collateralAssetId": "nep245:v2_1.omni.hot.tg:1100_111bzQBB66Lr9d7WU1sDna78SqG5x1ZraFjkpPdiYXjHFRnZJUhuV",
+    "collateral": "100000000000000000000", "collateralUsd": 102.34, "collateralInFlight": "0",
+    "apy": 0.0813, "timestamp": 1784234386,
+    "pendingInterest": "1462732", "lastFinalizedSnapshotEnd": 1793891186265
+  } ],
+  "unavailable": [],
+  "totalSupplyUsd": 0, "totalBorrowUsd": 0.69,
+  "health": { "healthFactor": 1.85, "totalCollateralUsd": 102.34, "totalBorrowUsd": 0.7, "availableBorrowUsd": 40, "liquidationThresholdUsd": 107.5, "isLiquidatable": false }
+}, "meta": { "timestamp": 1792613316 } }
