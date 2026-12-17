@@ -7,6 +7,8 @@ import { isContractId, assertAddress } from "../http.ts";
 import { registry } from "../registry/service.ts";
 import type { StellarClient } from "../stellar/client.ts";
 import { ValuationService } from "../valuation/service.ts";
+import { openFlowViews } from "../flows/engine.ts";
+import type { FlowView } from "../flows/engine.ts";
 import type { PriceSource, Valuation } from "../valuation/service.ts";
 
 export interface LendingPositionView {
@@ -19,8 +21,7 @@ export interface LendingPositionView {
 export interface PositionsSource {
   positions(stellarAddress: string): Promise<LendingPositionView[]>;
 }
-/** Placeholder until the flow engine (Task 11) defines the real shape. */
-export type FlowView = Record<string, unknown>;
+export type { FlowView };
 
 export interface HoldingView {
   assetId: string;
@@ -83,7 +84,7 @@ export class PortfolioService {
       (e) => this.d.log?.("price source failed", e))
       .value(holdings.map((h) => ({ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals })));
     const lendingPositions = (await this.d.positions?.positions(address)) ?? [];
-    return { address, network: this.d.config.network, holdings, lendingPositions, openFlows: [], valuation };
+    return { address, network: this.d.config.network, holdings, lendingPositions, openFlows: await openFlowViews(db, address), valuation };
   }
 }
 

@@ -6,10 +6,17 @@ import { AppError, badRequest } from "../errors.ts";
 import { isStellarAccount } from "../http.ts";
 import { toMarketView } from "../providers/templar.ts";
 import { registry } from "../registry/service.ts";
-import { AccountService } from "../templar/account.ts";
+import { LendingFlows, parseLendingBody } from "../flows/lending.ts";
+import type { LendingBody } from "../flows/lending.ts";
+import { flowEngine } from "./flows.ts";
 
 export const ACCOUNT_RATE_LIMIT_PER_MIN = 5;
 const AccountBody = Type.Object({ address: Type.String() });
+// Amounts are validated by parseAmount (invalid_amount) and the address by StrKey (invalid_address), not the schema.
+const LendingBodySchema = Type.Object({
+  address: Type.String(), marketId: Type.String({ minLength: 1 }), amount: Type.Optional(Type.String()),
+  collateralAmount: Type.Optional(Type.String()), borrowAmount: Type.Optional(Type.String()),
+});
 const notConfigured = () => new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: "templar" });
 
 export function lendingRoutes(app: FastifyInstance, deps: Deps) {
@@ -33,7 +40,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
     return { markets };
   });
 
-  // Universal account for a Stellar key: exists, or the SEP-53 create message to sign (Task 11 wraps this in a flow).
+  // Universal account for a Stellar key: exists, or an `account` flow whose one step is the SEP-53 create message.
   // Rate-limited: a missing account costs ~2^17 server-side hashes of proof-of-work.
   app.post("/v1/lending/account", {
     schema: { body: AccountBody },
@@ -43,6 +50,20 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
     if (!isStellarAccount(address)) throw badRequest("invalid_address", "expected a Stellar G... account address");
     const templar = deps.clients.templar;
     if (!templar) throw notConfigured();
-    return new AccountService(templar, deps.config, deps.fetch).ensure(deps.db, address);
+    const { accountId, exists } = await templar.uaDerive(address);
+    if (exists) return { accountId, exists };
+    const flow = await flowEngine(deps).start(deps.db, "account", address, { accountId, accountExists: false });
+    const step = flow.steps.find((s) => s.position === flow.currentStep);
+    return { accountId, exists: flow.status === "succeeded", flowId: flow.id, signing: step?.signing ? [step.signing] : [], flow };
   });
+
+  for (const type of ["deposit", "borrow", "repay", "withdraw"] as const) {
+    app.post(`/v1/lending/${type}`, { schema: { body: LendingBodySchema } }, async (req) => {
+      const input = parseLendingBody(type, req.body as LendingBody);
+      const templar = deps.clients.templar;
+      if (!templar) throw notConfigured();
+      return new LendingFlows({ templar, engine: flowEngine(deps), prices: deps.clients.prices, now: deps.now })
+        .start(deps.db, type, input);
+    });
+  }
 }

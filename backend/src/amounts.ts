@@ -39,3 +39,16 @@ export function parseJsonExact(text: string): unknown {
     return value;
   });
 }
+
+const rawJSON = (JSON as unknown as { rawJSON(s: string): unknown }).rawJSON;
+
+/**
+ * JSON.parse that keeps every number whose JS value would not print back as its source text (integers past 2^53,
+ * long fractions, exponent forms) as a JSON.rawJSON value, so JSON.stringify re-emits the provider's digits exactly.
+ * Use it where a provider's JSON is replayed into something that gets signed (prepared NEAR call args).
+ */
+export function parseJsonRaw(text: string): unknown {
+  return JSON.parse(text, (_k, value, context?: { source?: string }) =>
+    typeof value === "number" && context?.source !== undefined && String(value) !== context.source
+      ? rawJSON(context.source) : value);
+}

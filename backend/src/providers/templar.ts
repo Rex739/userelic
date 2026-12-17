@@ -1,5 +1,6 @@
 import type { Config } from "../config.ts";
 import { AppError } from "../errors.ts";
+import { parseJsonRaw } from "../amounts.ts";
 import { fetchJson } from "../http.ts";
 import type { FetchLike } from "../http.ts";
 import type { BorrowOption, BorrowQuoteSource } from "../liquidity/compare.ts";
@@ -30,8 +31,8 @@ export const ASSET_TABLE: AssetRow[] = [
 ];
 export const USDC_REGISTRY_ID = "stellar:CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
 
-const normTemplarId = (id: string) => (id.startsWith("nep245:intents.near:nep245:") ? id.slice("nep245:intents.near:".length) : id);
-const byTemplar = (id: string) => ASSET_TABLE.find((r) => r.templarId === normTemplarId(id));
+export const normTemplarId = (id: string) => (id.startsWith("nep245:intents.near:nep245:") ? id.slice("nep245:intents.near:".length) : id);
+export const byTemplar = (id: string) => ASSET_TABLE.find((r) => r.templarId === normTemplarId(id));
 const byRegistry = (id: string) => ASSET_TABLE.find((r) => r.registryId === id);
 
 const PRICE_MAX_AGE_SEC = 300;
@@ -156,6 +157,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
 
   private call(method: "GET" | "POST", path: string, o: {
     query?: Record<string, string | string[]>; body?: unknown; headers?: Record<string, string>; onStatus?: (s: number) => void; timeoutMs?: number;
+    raw?: boolean;
   } = {}): Promise<unknown> {
     const key = this.config.templarApiKey;
     if (!key) throw new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: PROVIDER });
@@ -170,10 +172,12 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
     }
     return fetchJson(this.fetch, PROVIDER, url.toString(), init, {
       ...(o.onStatus ? { onStatus: o.onStatus } : {}), ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}),
+      ...(o.raw ? { parse: parseJsonRaw } : {}),
     });
   }
   private get(path: string, query?: Record<string, string | string[]>) { return this.call("GET", path, query ? { query } : {}); }
-  private post(path: string, body: unknown, query?: Record<string, string>) { return this.call("POST", path, { body, ...(query ? { query } : {}) }); }
+  /** Prepare responses carry NEAR call args that get signed: parsed with parseJsonRaw so big numbers replay exactly. */
+  private postPrepared(path: string, body: unknown) { return this.call("POST", path, { body, raw: true }); }
 
   // ---- markets data ----
 
@@ -265,7 +269,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
   withdrawEstimate(params: { chain: string; token: string; address: string }): Promise<unknown> {
     return this.get("/bridge/withdraw/estimate", params);
   }
-  withdrawPrepare(body: object): Promise<unknown> { return this.post("/bridge/withdraw/prepare", body); }
+  withdrawPrepare(body: object): Promise<unknown> { return this.postPrepared("/bridge/withdraw/prepare", body); }
   withdrawStatus(params: { withdrawalHash: string }): Promise<unknown> { return this.get("/bridge/withdraw/status", params); }
 
   // ---- lending prepare ----
@@ -277,7 +281,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
       collateral_deposit: "/lending/borrow/collateral/deposit/prepare",
       collateral_withdraw: "/lending/borrow/collateral/withdraw/prepare",
     };
-    const r = asObj(await this.post(paths[kind], { ...body, authMethod: "universal" }), "prepare");
+    const r = asObj(await this.postPrepared(paths[kind], { ...body, authMethod: "universal" }), "prepare");
     if (!Array.isArray(r.transactions)) throw unexpected("transactions");
     return { transactions: r.transactions, ...(r.simulation ? { simulation: r.simulation } : {}) };
   }

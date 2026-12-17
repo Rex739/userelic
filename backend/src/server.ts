@@ -6,6 +6,8 @@ import { SoroswapClient } from "./providers/soroswap.ts";
 import { TemplarClient, TemplarPositionsSource } from "./providers/templar.ts";
 import type { Clients } from "./app.ts";
 import { createDb, runMigrations } from "./db/client.ts";
+import { FlowEngine } from "./flows/engine.ts";
+import { startWorker } from "./flows/worker.ts";
 
 const config = loadConfig(process.env);
 await runMigrations(config.databaseUrl);
@@ -16,5 +18,9 @@ if (config.templarApiKey) {
   const templar = new TemplarClient(config, fetch);
   Object.assign(clients, { templar, prices: templar, borrow: templar, positions: new TemplarPositionsSource(templar) });
 }
-const app = buildApp({ config, db, logger: true, fetch, now: () => new Date(), clients });
+const now = () => new Date();
+const app = buildApp({ config, db, logger: true, fetch, now, clients });
+const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
+const worker = startWorker({ db, engine, now, log: (msg, err) => app.log.warn({ err }, msg) });
+app.addHook("onClose", async () => worker.stop());
 await app.listen({ port: config.port, host: "0.0.0.0" });

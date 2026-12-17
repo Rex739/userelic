@@ -10,6 +10,7 @@ import { healthRoutes } from "./routes/health.ts";
 import { portfolioRoutes } from "./routes/portfolio.ts";
 import { liquidityRoutes } from "./routes/liquidity.ts";
 import { lendingRoutes } from "./routes/lending.ts";
+import { flowRoutes } from "./routes/flows.ts";
 import { swapRoutes } from "./routes/swap.ts";
 import type { BorrowQuoteSource } from "./liquidity/compare.ts";
 import type { PositionsSource } from "./portfolio/service.ts";
@@ -67,6 +68,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   swapRoutes(app, deps);
   portfolioRoutes(app, deps);
   liquidityRoutes(app, deps);
+  flowRoutes(app, deps);
   // Per-route limits only (routes opt in with config.rateLimit); Task 13 adds the global limiter. The limiter's
   // onRoute hook must exist before a limited route is declared, so those routes are registered after it.
   app.register(rateLimit, {

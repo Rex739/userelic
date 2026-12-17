@@ -55,12 +55,17 @@ export const flowSteps = pgTable("flow_steps", {
   flowId: uuid("flow_id").notNull().references(() => flows.id),
   position: integer("position").notNull(),
   kind: text("kind").notNull(),
+  description: text("description").notNull().default(""),
+  // Private step state (plan inputs, signed payloads awaiting submission); never returned by the API.
+  input: jsonb("input").notNull().default({}),
   status: text("status", { enum: ["pending", "awaiting_signature", "submitted", "succeeded", "failed"] }).notNull(),
   idempotencyKey: text("idempotency_key").notNull().unique(),
   signing: jsonb("signing"),
   result: jsonb("result"),
   error: jsonb("error"),
   nextCheckAt: timestamp("next_check_at", { withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
 }, (t) => [unique("flow_steps_flow_id_position_unique").on(t.flowId, t.position)]);
 
 export const transactions = pgTable("transactions", {

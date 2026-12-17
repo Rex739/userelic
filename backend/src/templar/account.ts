@@ -10,7 +10,7 @@ import type { UaConfig } from "./sep53.ts";
 export interface SigningStep { kind: "sep53_message"; message: string; description: string }
 export interface EnsureResult { accountId: string; exists: boolean; signing?: SigningStep[] }
 
-const CREATE_DESCRIPTION = "Create your Templar account (signed with your Stellar key; no NEAR wallet or gas needed)";
+export const CREATE_DESCRIPTION = "Create your Templar account (signed with your Stellar key; no NEAR wallet or gas needed)";
 
 /** Hash of the latest final NEAR block (base58), from NEAR JSON-RPC `block` — the Templar relayer config has none. */
 export async function nearFinalBlockHash(fetchFn: FetchLike, rpcUrl: string): Promise<string> {
@@ -52,9 +52,20 @@ export class AccountService {
     if (!isStellarAccount(stellarAddress)) throw badRequest("invalid_address", "expected a Stellar G... account address");
     const { accountId, exists } = await this.templar.uaDerive(stellarAddress);
     if (exists) return { accountId, exists };
+    const { message } = await this.createMessage(stellarAddress);
+    return { accountId, exists, signing: [{ kind: "sep53_message", message, description: CREATE_DESCRIPTION }] };
+  }
+
+  /**
+   * A fresh ua_create message (new NEAR block reference + proof of work) and how long, in seconds, the relayer
+   * accepts its block reference (config.blockref_max_age_secs).
+   */
+  async createMessage(stellarAddress: string): Promise<{ message: string; maxAgeSec: number }> {
     const cfg = parseUaConfig(await this.templar.uaConfig());
+    if (!/^[1-9][0-9]{0,6}$/.test(cfg.blockref_max_age_secs))
+      throw new AppError(502, "provider_unavailable", "templar returned an unexpected response", { provider: "templar", field: "blockref_max_age_secs" });
     const block = await nearFinalBlockHash(this.fetch, this.config.nearRpcUrl);
     const { message } = await buildCreatePayload(cfg, stellarAddress, block);
-    return { accountId, exists, signing: [{ kind: "sep53_message", message, description: CREATE_DESCRIPTION }] };
+    return { message, maxAgeSec: Number(cfg.blockref_max_age_secs) };
   }
 }

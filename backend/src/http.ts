@@ -9,7 +9,7 @@ export async function fetchJson(
   provider: string,
   url: string,
   init?: RequestInit,
-  opts: { timeoutMs?: number; retries?: number; onStatus?: (status: number) => void } = {},
+  opts: { timeoutMs?: number; retries?: number; onStatus?: (status: number) => void; parse?: (text: string) => unknown } = {},
 ): Promise<unknown> {
   const { timeoutMs = 10000, retries = 0 } = opts;
   const method = (init?.method ?? "GET").toUpperCase();
@@ -38,7 +38,7 @@ export async function fetchJson(
     }
     opts.onStatus?.(res.status);
     try {
-      return parseJsonExact(text);
+      return (opts.parse ?? parseJsonExact)(text);
     } catch {
       last = providerUnavailable(provider);
     }
