@@ -11,11 +11,17 @@ const QuoteBody = Type.Object({
   address: Type.Optional(Type.String()),
 });
 
+const BuildBody = Type.Object({ quoteId: Type.String(), address: Type.String() });
+const SubmitBody = Type.Object({ quoteId: Type.String(), address: Type.String(), signedXdr: Type.String({ minLength: 1 }) });
+
 export function swapRoutes(app: FastifyInstance, deps: Deps) {
-  app.post("/v1/swap/quote", { schema: { body: QuoteBody } }, async (req) => {
-    const soroswap = deps.clients.soroswap;
+  const service = () => {
+    const { soroswap, stellar } = deps.clients;
     if (!soroswap) throw new AppError(503, "provider_not_configured", "soroswap client is not configured");
-    const svc = new SwapService(deps.config, soroswap, deps.now);
-    return svc.quote(deps.db, req.body as any);
-  });
+    if (!stellar) throw new AppError(503, "provider_not_configured", "stellar client is not configured");
+    return new SwapService(deps.config, soroswap, stellar, deps.now);
+  };
+  app.post("/v1/swap/quote", { schema: { body: QuoteBody } }, async (req) => service().quote(deps.db, req.body as any));
+  app.post("/v1/swap/build", { schema: { body: BuildBody } }, async (req) => service().build(deps.db, req.body as any));
+  app.post("/v1/swap/submit", { schema: { body: SubmitBody } }, async (req) => service().submit(deps.db, req.body as any));
 }

@@ -1,11 +1,15 @@
+import { eq } from "drizzle-orm";
+import { Account, Asset, Operation, Transaction, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { quotes } from "../db/schema.ts";
 import { parseAmount } from "../amounts.ts";
-import { badRequest } from "../errors.ts";
+import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { assertAddress } from "../http.ts";
 import { registry } from "../registry/service.ts";
-import type { SoroswapClient } from "../providers/soroswap.ts";
+import type { SoroswapClient, SoroswapQuote } from "../providers/soroswap.ts";
+import type { StellarClient, TxRecord } from "../stellar/client.ts";
+import { PASSPHRASE } from "../stellar/client.ts";
 
 const SLIPPAGE_BPS = 100;
 const QUOTE_TTL_MS = 30_000;
@@ -29,14 +33,120 @@ export interface QuoteView {
   status: "quoted";
 }
 
+export interface SigningRequest { kind: "stellar_tx"; xdr: string; networkPassphrase: string; description: string }
+export interface BuildView {
+  quoteId: string;
+  signing: SigningRequest[];
+  steps: ("change_trust" | "swap")[];
+  expiresAt: string;
+}
+export interface BalanceView { assetId: string; code: string; balance: string; decimals: number }
+export interface SubmitView { transaction: TxRecord; balances?: BalanceView[] }
+
+const EXTRA_OP_FEE = 100;
+
 export class SwapService {
   config: Config;
   soroswap: SoroswapClient;
+  stellar: StellarClient;
   now: () => Date;
-  constructor(config: Config, soroswap: SoroswapClient, now: () => Date) {
+  constructor(config: Config, soroswap: SoroswapClient, stellar: StellarClient, now: () => Date) {
     this.config = config;
     this.soroswap = soroswap;
+    this.stellar = stellar;
     this.now = now;
+  }
+
+  private async getQuote(db: Db, quoteId: string) {
+    // A non-uuid id can never match; avoid a database cast error.
+    const found = /^[0-9a-f-]{36}$/i.test(quoteId)
+      ? (await db.select().from(quotes).where(eq(quotes.id, quoteId)).limit(1))[0] : undefined;
+    if (!found) throw notFound("quote_not_found", "unknown quote", { quoteId });
+    return found;
+  }
+
+  async build(db: Db, input: { quoteId: string; address: string }): Promise<BuildView> {
+    assertAddress(input.address);
+    const row = await this.getQuote(db, input.quoteId);
+    if (this.now().getTime() > row.expiresAt.getTime())
+      throw conflict("quote_expired", "quote has expired; request a new one", { quoteId: row.id });
+
+    const account = await this.stellar.getAccount(input.address);
+    if (!account.exists) throw badRequest("account_not_found", "account does not exist on this network");
+
+    // The asset received needs a trustline when it is a classic asset.
+    const asset = await registry.get(db, row.assetId);
+    const out = row.side === "buy" ? asset : (await registry.list(db)).find((a) => a.code === "USDC");
+    let needTrust: Asset | undefined;
+    if (out && out.kind === "classic" && out.issuer) {
+      const line = account.balances.find((b) => b.assetId === out.id);
+      if (line) {
+        if (!line.authorized)
+          throw conflict("issuer_authorization_required", "the issuer has not authorized this trustline", { assetId: out.id });
+      } else {
+        if ((await this.stellar.getIssuerFlags(out.issuer)).authRequired)
+          throw conflict("issuer_authorization_required", "the issuer must authorize a trustline before it can be added", { assetId: out.id });
+        needTrust = new Asset(out.code, out.issuer);
+      }
+    }
+
+    const built = await this.soroswap.build({ raw: row.raw } as SoroswapQuote, input.address);
+    const passphrase = PASSPHRASE[this.config.network];
+    let swapTx;
+    try {
+      swapTx = TransactionBuilder.fromXDR(built.xdr, passphrase);
+    } catch {
+      throw new AppError(502, "provider_unavailable", "soroswap returned an unexpected response", { provider: "soroswap" });
+    }
+    if (!(swapTx instanceof Transaction))
+      throw new AppError(502, "provider_unavailable", "soroswap returned an unexpected response", { provider: "soroswap" });
+
+    const view = (signing: SigningRequest[], steps: BuildView["steps"]): BuildView =>
+      ({ quoteId: row.id, signing, steps, expiresAt: row.expiresAt.toISOString() });
+    const sign = (tx: Transaction, description: string): SigningRequest =>
+      ({ kind: "stellar_tx", xdr: tx.toXDR(), networkPassphrase: passphrase, description });
+    if (!needTrust) return view([sign(swapTx, "Swap")], ["swap"]);
+
+    const trustOp = Operation.changeTrust({ asset: needTrust });
+    if (swapTx.operations[0]?.type === "invokeHostFunction") {
+      // Soroban transactions allow one operation: send the trustline first (using the swap's
+      // sequence number), then the swap one sequence number later.
+      const trustBuilder = new TransactionBuilder(new Account(swapTx.source, (BigInt(swapTx.sequence) - 1n).toString()), {
+        fee: String(EXTRA_OP_FEE), networkPassphrase: passphrase,
+        ...(swapTx.timeBounds ? { timebounds: swapTx.timeBounds } : {}),
+      }).addOperation(trustOp);
+      const trustTx = (swapTx.timeBounds ? trustBuilder : trustBuilder.setTimeout(300)).build();
+      const env = swapTx.toEnvelope();
+      (env.value as any).tx.seqNum = BigInt(swapTx.sequence) + 1n;
+      const next = new Transaction(env, passphrase);
+      return view([
+        sign(trustTx, `Add trustline for ${needTrust.code}`),
+        sign(next, "Swap"),
+      ], ["change_trust", "swap"]);
+    }
+    // Classic transaction: prepend the op, keeping total fee plus the extra op's base fee.
+    const n = swapTx.operations.length + 1;
+    const merged = TransactionBuilder.cloneFrom(swapTx, { fee: String(Math.ceil((Number(swapTx.fee) + EXTRA_OP_FEE) / n)) })
+      .addOperationAt(trustOp, 0).build();
+    return view([sign(merged, `Add trustline for ${needTrust.code} and swap`)], ["change_trust", "swap"]);
+  }
+
+  async submit(db: Db, input: { quoteId: string; address: string; signedXdr: string }): Promise<SubmitView> {
+    assertAddress(input.address);
+    const row = await this.getQuote(db, input.quoteId);
+    const transaction = await this.stellar.submitSigned(db, {
+      xdr: input.signedXdr, address: input.address, kind: "swap", quoteId: row.id,
+    });
+    if (transaction.status !== "succeeded") return { transaction };
+    try {
+      const acct = await this.stellar.getAccount(input.address);
+      return {
+        transaction,
+        balances: acct.balances.map((b) => ({ assetId: b.assetId, code: b.code, balance: b.balance.toString(), decimals: b.decimals })),
+      };
+    } catch {
+      return { transaction }; // the swap landed; a balance read failure must not mask that
+    }
   }
 
   async quote(db: Db, input: { assetId: string; side: "buy" | "sell"; amount: string; address?: string }): Promise<QuoteView> {

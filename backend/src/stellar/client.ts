@@ -46,7 +46,7 @@ export interface StellarClientOptions {
   pollCapMs?: number;
 }
 
-const PASSPHRASE: Record<Network, string> = { mainnet: Networks.PUBLIC, testnet: Networks.TESTNET };
+export const PASSPHRASE: Record<Network, string> = { mainnet: Networks.PUBLIC, testnet: Networks.TESTNET };
 // Any valid G address works as the simulation source; it need not exist on-chain.
 const SIM_SOURCE = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7));
 
