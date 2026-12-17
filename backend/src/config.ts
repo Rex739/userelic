@@ -1,3 +1,5 @@
+import { StrKey } from "@stellar/stellar-sdk";
+
 export type Network = "mainnet" | "testnet";
 
 export interface Config {
@@ -12,6 +14,8 @@ export interface Config {
   soroswapBaseUrl: string;
   /** NEAR RPC used only for a recent block hash (universal-account creation). Templar runs on NEAR mainnet. */
   nearRpcUrl: string;
+  /** Blend v2 pool contract ids to inspect for RWA collateral (discovery only). Empty = Blend not configured. */
+  blendPools: string[];
 }
 
 export class ConfigError extends Error {
@@ -25,6 +29,13 @@ const DEFAULTS = {
   mainnet: { rpc: "https://mainnet.sorobanrpc.com", horizon: "https://horizon.stellar.org" },
   testnet: { rpc: "https://soroban-testnet.stellar.org", horizon: "https://horizon-testnet.stellar.org" },
 } as const;
+
+function parseBlendPools(raw: string | undefined): string[] {
+  const ids = (raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  for (const id of ids)
+    if (!StrKey.isValidContract(id)) throw new ConfigError(`BLEND_POOLS entry is not a contract address: ${id}`);
+  return ids;
+}
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
   const network = env.NETWORK;
@@ -45,5 +56,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     templarBaseUrl: env.TEMPLAR_BASE_URL || "https://api.templarfi.org/v1",
     soroswapBaseUrl: env.SOROSWAP_BASE_URL || "https://api.soroswap.finance",
     nearRpcUrl: env.NEAR_RPC_URL || "https://rpc.mainnet.near.org",
+    blendPools: parseBlendPools(env.BLEND_POOLS),
   };
 }

@@ -51,6 +51,7 @@ export const testConfig: Config = {
   templarBaseUrl: "https://api.templarfi.org/v1",
   soroswapBaseUrl: "https://api.soroswap.finance",
   nearRpcUrl: "https://rpc.mainnet.near.org",
+  blendPools: [],
 };
 
 export async function testDb(): Promise<Db> {

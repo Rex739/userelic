@@ -4,6 +4,7 @@ import { syncRegistry } from "./registry/service.ts";
 import { StellarClient } from "./stellar/client.ts";
 import { SoroswapClient } from "./providers/soroswap.ts";
 import { TemplarClient, TemplarPositionsSource } from "./providers/templar.ts";
+import { BlendDiscovery } from "./providers/blend.ts";
 import type { Clients } from "./app.ts";
 import { createDb, runMigrations } from "./db/client.ts";
 import { FlowEngine } from "./flows/engine.ts";
@@ -18,6 +19,7 @@ if (config.templarApiKey) {
   const templar = new TemplarClient(config, fetch);
   Object.assign(clients, { templar, prices: templar, borrow: templar, positions: new TemplarPositionsSource(templar) });
 }
+if (config.blendPools.length) clients.blend = new BlendDiscovery(config, clients.stellar!, db);
 const now = () => new Date();
 const app = buildApp({ config, db, logger: true, fetch, now, clients });
 const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });

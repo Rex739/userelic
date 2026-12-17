@@ -17,12 +17,14 @@ import type { PositionsSource } from "./portfolio/service.ts";
 import type { PriceSource } from "./valuation/service.ts";
 import type { StellarClient } from "./stellar/client.ts";
 import type { SoroswapClient } from "./providers/soroswap.ts";
+import type { BlendDiscovery } from "./providers/blend.ts";
 import type { TemplarClient } from "./providers/templar.ts";
 
 export interface Clients {
   stellar?: StellarClient;
   soroswap?: SoroswapClient;
   templar?: TemplarClient;
+  blend?: BlendDiscovery;
   prices?: PriceSource; // server.ts wires the Templar implementations when a key is configured
   positions?: PositionsSource;
   borrow?: BorrowQuoteSource;

@@ -136,15 +136,20 @@ export class StellarClient {
     return body?.result;
   }
 
-  async getTokenBalance(contractId: string, address: string): Promise<bigint> {
-    const op = new Contract(contractId).call("balance", Address.fromString(address).toScVal());
+  /** Read-only contract call by RPC simulation; returns the raw return ScVal. */
+  async simulateRead(contractId: string, method: string, args: xdr.ScVal[] = []): Promise<xdr.ScVal> {
+    const op = new Contract(contractId).call(method, ...args);
     const tx = new TransactionBuilder(new Account(SIM_SOURCE, "0"), {
       fee: "100", networkPassphrase: PASSPHRASE[this.config.network],
     }).addOperation(op).setTimeout(30).build();
     const res = await this.rpc("simulateTransaction", { transaction: tx.toXDR() });
     if (res?.error || !res?.results?.[0]?.xdr)
-      throw new AppError(502, "provider_rejected", "token balance simulation failed", { provider: "stellar-rpc", error: res?.error });
-    return scValToBigInt(xdr.ScVal.fromXDR(res.results[0].xdr, "base64"));
+      throw new AppError(502, "provider_rejected", `${method} simulation failed`, { provider: "stellar-rpc", error: res?.error });
+    return xdr.ScVal.fromXDR(res.results[0].xdr, "base64");
+  }
+
+  async getTokenBalance(contractId: string, address: string): Promise<bigint> {
+    return scValToBigInt(await this.simulateRead(contractId, "balance", [Address.fromString(address).toScVal()]));
   }
 
   /** Throws wrong_network / source_mismatch; returns the network-bound hash. */
