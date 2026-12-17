@@ -17,7 +17,9 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
       if (view.collateralAssetId) {
         try {
           state = (await registry.get(deps.db, view.collateralAssetId)).capabilities.borrow_templar?.state ?? "unverified";
-        } catch { /* not in this network's registry */ }
+        } catch (e) {
+          if (!(e instanceof AppError && e.code === "unknown_asset")) throw e; // not in this network's registry
+        }
       }
       markets.push({ ...view, state });
     }

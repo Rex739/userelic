@@ -1,6 +1,7 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { AppError } from "../src/errors.ts";
 import { TemplarClient, TemplarPositionsSource } from "../src/providers/templar.ts";
 import { fakeFetch, testApp, testConfig } from "./helpers.ts";
 import type { Config } from "../src/config.ts";
@@ -98,7 +99,7 @@ test("withdrawPrepare posts the body", async () => {
   assert.deepEqual(await last(ff).clone().json(), { accountId: ACCT, amount: "1" });
 });
 
-test("submit: 200 maps outcome and tx hashes; wait=20, Idempotency-Key and body", async () => {
+test("submit: 200 maps outcome and tx hashes; wait=15s, Idempotency-Key and body", async () => {
   const { ff, c } = client({ [`POST ${B}/relay/submissions`]: () => fx("submission-200") });
   const r = await c.submit({ kind: "ua_execute", payload: "e30=", storageDepositContracts: ["a.near"] }, "idem-1");
   assert.deepEqual(r, {
@@ -107,7 +108,7 @@ test("submit: 200 maps outcome and tx hashes; wait=20, Idempotency-Key and body"
   });
   const req = last(ff);
   assert.equal(req.method, "POST");
-  assert.equal(new URL(req.url).searchParams.get("wait"), "20");
+  assert.equal(new URL(req.url).searchParams.get("wait"), "15s");
   assert.equal(req.headers.get("idempotency-key"), "idem-1");
   assert.equal(req.headers.get("x-api-key"), "tk_test");
   assert.deepEqual(await req.clone().json(), { kind: "ua_execute", payload: "e30=", storage_deposit_contracts: ["a.near"] });
@@ -240,4 +241,90 @@ test("GET /v1/lending/markets upstream failure is 502 provider_unavailable", asy
   const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
   assert.equal(res.statusCode, 502);
   assert.equal(res.json().error.code, "provider_unavailable");
+});
+
+test("submit uses a client timeout above the relayer wait (30s vs 15s); reads keep the default", async () => {
+  const spy = mock.method(AbortSignal, "timeout");
+  try {
+    const { c } = client({
+      [`POST ${B}/relay/submissions`]: () => fx("submission-200"),
+      [`GET ${B}/markets`]: () => fx("markets"),
+    });
+    await c.submit({ kind: "ua_execute", payload: "e30=" }, "k");
+    await c.markets();
+    assert.deepEqual(spy.mock.calls.map((x) => x.arguments[0]), [30000, 10000]);
+  } finally { spy.mock.restore(); }
+});
+
+test("submit: relayer 422 PolicyRejected returns outcome rejected instead of throwing", async () => {
+  const body = { type: "x", title: "Relay Policy Rejected", status: 422, detail: "1 of 2 actions is not sponsored",
+    rejections: [{ action_index: 1, contract: "unknown.near", method: "m", reason: "contract_not_sponsored" }] };
+  const { c } = client({ [`POST ${B}/relay/submissions`]: () => Response.json(body, { status: 422 }) });
+  const r = await c.submit({ kind: "ua_execute", payload: "e30=" }, "k");
+  assert.equal(r.outcome, "rejected");
+  assert.deepEqual(r.txHashes, []);
+  assert.equal(r.detail, body.detail);
+  assert.equal((r.rejections as unknown[]).length, 1);
+  const withId = client({ [`POST ${B}/relay/submissions`]: () => Response.json({ ...body, id: "sid" }, { status: 422 }) }).c;
+  assert.equal((await withId.submit({ kind: "ua_execute", payload: "e30=" }, "k")).id, "sid");
+});
+
+test("borrowOptions maxBorrow is min(per-borrow cap, availableLiquidity)", async () => {
+  const m = fx("markets");
+  m.data[0].borrowLiquidity.maxBorrowLimit = "100";
+  const { c } = client({ [`GET ${B}/markets`]: () => m });
+  assert.equal((await c.borrowOptions(JAAA, 1n))[0]!.maxBorrow, 100n);
+  m.data[0].borrowLiquidity.maxBorrowLimit = "99999999999999999";
+  assert.equal((await c.borrowOptions(JAAA, 1n))[0]!.maxBorrow, 1289599991520n);
+});
+
+for (const status of [401, 429, 404]) {
+  test(`positions source: provider ${status} on the positions read is 502 provider_unavailable`, async () => {
+    const { c } = client({
+      [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+      [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () => fx("ua-state"),
+      [`GET ${B}/accounts/${ACCT}/positions`]: () => Response.json({}, { status }),
+    });
+    await assert.rejects(new TemplarPositionsSource(c).positions(G),
+      (e: any) => e instanceof AppError && e.status === 502 && e.code === "provider_unavailable" && (e.details as any).provider === "templar");
+  });
+}
+
+test("positions source: 401 on UA derive is 502 provider_unavailable", async () => {
+  const { c } = client({ [`GET ${B}/relay/universal-account`]: () => Response.json({}, { status: 401 }) });
+  await assert.rejects(new TemplarPositionsSource(c).positions(G), { status: 502, code: "provider_unavailable" });
+});
+
+test("positions source: non-empty unavailable is 502 listing what was unavailable", async () => {
+  const p = fx("positions");
+  p.data.unavailable = [{ marketId: MARKET, side: "borrow" }];
+  const { c } = client({
+    [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () => fx("ua-state"),
+    [`GET ${B}/accounts/${ACCT}/positions`]: () => p,
+  });
+  await assert.rejects(new TemplarPositionsSource(c).positions(G),
+    (e: any) => e.status === 502 && e.code === "provider_unavailable" && e.details.unavailable[0].marketId === MARKET);
+});
+
+test("positions source: position on an unmapped asset is 502 listing the unmapped assets", async () => {
+  const p = fx("positions");
+  p.data.borrowPositions[0].collateralAssetId = "nep141:unknown.near";
+  const { c } = client({
+    [`GET ${B}/relay/universal-account`]: () => fx("ua-derive"),
+    [`GET ${B}/relay/accounts/${ACCT}/universal-account`]: () => fx("ua-state"),
+    [`GET ${B}/accounts/${ACCT}/positions`]: () => p,
+  });
+  await assert.rejects(new TemplarPositionsSource(c).positions(G),
+    (e: any) => e.status === 502 && e.code === "provider_unavailable" && e.details.unmapped[0].collateralAssetId === "nep141:unknown.near");
+});
+
+test("GET /v1/lending/markets: a non-not-found registry error is not swallowed", async () => {
+  const { registry } = await import("../src/registry/service.ts");
+  const app = await mainnetApp({ [`GET ${B}/markets`]: () => fx("markets") });
+  const m = mock.method(registry, "get", async () => { throw new Error("db down"); });
+  try {
+    const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
+    assert.equal(res.statusCode, 500);
+  } finally { m.mock.restore(); }
 });

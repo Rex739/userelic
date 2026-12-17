@@ -36,10 +36,13 @@ const byRegistry = (id: string) => ASSET_TABLE.find((r) => r.registryId === id);
 
 const PRICE_MAX_AGE_SEC = 300;
 const MAX_MARKET_PAGES = 10;
+/** Relayer wait (Go duration, relayer.yaml pattern ^[0-9]+(ms|s)$) and a client timeout comfortably above it. */
+export const SUBMIT_WAIT = "15s";
+export const SUBMIT_TIMEOUT_MS = 30_000;
 
 export type SubmissionOutcome = "pending" | "succeeded" | "reverted" | "failed" | "rejected";
 const OUTCOMES: string[] = ["pending", "succeeded", "reverted", "failed", "rejected"];
-export interface SubmitResult { id: string; outcome: SubmissionOutcome; txHashes: string[] }
+export interface SubmitResult { id: string; outcome: SubmissionOutcome; txHashes: string[]; detail?: string; rejections?: unknown[] }
 export type PrepareKind = "borrow" | "repay" | "collateral_deposit" | "collateral_withdraw";
 export interface PreparedTransaction { chain: string; description: string; receiverId?: string; actions?: unknown[] }
 export interface PrepareResult { transactions: PreparedTransaction[]; simulation?: Record<string, unknown> }
@@ -152,7 +155,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
   }
 
   private call(method: "GET" | "POST", path: string, o: {
-    query?: Record<string, string | string[]>; body?: unknown; headers?: Record<string, string>; onStatus?: (s: number) => void;
+    query?: Record<string, string | string[]>; body?: unknown; headers?: Record<string, string>; onStatus?: (s: number) => void; timeoutMs?: number;
   } = {}): Promise<unknown> {
     const key = this.config.templarApiKey;
     if (!key) throw new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: PROVIDER });
@@ -165,7 +168,9 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
       headers["content-type"] = "application/json";
       init.body = JSON.stringify(o.body);
     }
-    return fetchJson(this.fetch, PROVIDER, url.toString(), init, o.onStatus ? { onStatus: o.onStatus } : {});
+    return fetchJson(this.fetch, PROVIDER, url.toString(), init, {
+      ...(o.onStatus ? { onStatus: o.onStatus } : {}), ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}),
+    });
   }
   private get(path: string, query?: Record<string, string | string[]>) { return this.call("GET", path, query ? { query } : {}); }
   private post(path: string, body: unknown, query?: Record<string, string>) { return this.call("POST", path, { body, ...(query ? { query } : {}) }); }
@@ -225,8 +230,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
 
   /**
    * BorrowQuoteSource: active markets whose collateral is `assetId` and whose borrow asset is Stellar USDC.
-   * maxBorrow = borrowLiquidity.maxBorrowLimit (the market's per-borrow cap; the API has no per-account cap)
-   * when set, else availableLiquidity. Markets whose liquidity could not be read are skipped.
+   * maxBorrow = min(borrowLiquidity.maxBorrowLimit (per-borrow cap; no per-account cap in the API), availableLiquidity). Markets whose liquidity could not be read are skipped.
    */
   async borrowOptions(assetId: string, _amount: bigint): Promise<BorrowOption[]> {
     const out: BorrowOption[] = [];
@@ -238,7 +242,8 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
       if (v.availableLiquidity === null) continue;
       const available = BigInt(v.availableLiquidity);
       const cap = m.borrowLiquidity?.maxBorrowLimit;
-      const maxBorrow = cap == null ? available : BigInt(rawAmount(cap, "maxBorrowLimit"));
+      const capBig = cap == null ? available : BigInt(rawAmount(cap, "maxBorrowLimit"));
+      const maxBorrow = capBig < available ? capBig : available;
       out.push({
         provider: "templar", marketId: m.marketId, maxBorrow, aprPct: v.borrowAprPct ?? "unknown",
         liquidationRatio: v.liquidationRatio, availableLiquidity: available,
@@ -314,9 +319,23 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
     let status = 0;
     const body: Record<string, unknown> = { kind: req.kind, payload: req.payload };
     if (req.storageDepositContracts) body.storage_deposit_contracts = req.storageDepositContracts;
-    const r = await this.call("POST", "/relay/submissions", {
-      body, query: { wait: "20" }, headers: { "idempotency-key": idempotencyKey }, onStatus: (s) => { status = s; },
-    });
+    let r: unknown;
+    try {
+      r = await this.call("POST", "/relay/submissions", {
+        body, query: { wait: SUBMIT_WAIT }, headers: { "idempotency-key": idempotencyKey },
+        onStatus: (s) => { status = s; }, timeoutMs: SUBMIT_TIMEOUT_MS,
+      });
+    } catch (e) {
+      // 422 PolicyRejected: the relayer records the submission as "rejected"; surface it as an outcome.
+      const d = e instanceof AppError && e.code === "provider_rejected" ? (e.details as { status?: number; body?: any }) : undefined;
+      if (d?.status !== 422) throw e;
+      const b = d.body && typeof d.body === "object" ? d.body : {};
+      return {
+        id: typeof b.id === "string" ? b.id : "", outcome: "rejected", txHashes: stepHashes(b.steps),
+        ...(typeof b.detail === "string" ? { detail: b.detail } : {}),
+        ...(Array.isArray(b.rejections) ? { rejections: b.rejections } : {}),
+      };
+    }
     return mapSubmission(r, status === 202);
   }
 
@@ -328,9 +347,12 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
 function mapSubmission(raw: unknown, accepted: boolean): SubmitResult {
   const r = asObj(raw, "submission");
   if (typeof r.id !== "string" || typeof r.outcome !== "string" || !OUTCOMES.includes(r.outcome)) throw unexpected("outcome");
-  const steps: unknown[] = Array.isArray(r.steps) ? r.steps : [];
-  const txHashes = steps.flatMap((s) => (typeof (s as any)?.transaction_hash === "string" ? [(s as any).transaction_hash as string] : []));
-  return { id: r.id, outcome: accepted ? "pending" : (r.outcome as SubmissionOutcome), txHashes };
+  return { id: r.id, outcome: accepted ? "pending" : (r.outcome as SubmissionOutcome), txHashes: stepHashes(r.steps) };
+}
+
+function stepHashes(steps: unknown): string[] {
+  const list: unknown[] = Array.isArray(steps) ? steps : [];
+  return list.flatMap((s) => (typeof (s as any)?.transaction_hash === "string" ? [(s as any).transaction_hash as string] : []));
 }
 
 /** PositionsSource over Templar: Stellar G... -> universal account -> borrow positions in registry terms. */
@@ -341,14 +363,33 @@ export class TemplarPositionsSource implements PositionsSource {
   }
 
   async positions(stellarAddress: string): Promise<LendingPositionView[]> {
+    try {
+      return await this.load(stellarAddress);
+    } catch (e) {
+      // Any provider failure is a 502 provider_unavailable; our own 502s/503s pass through unchanged.
+      if (e instanceof AppError && (e.code === "provider_unavailable" || e.code === "provider_not_configured")) throw e;
+      throw new AppError(502, "provider_unavailable", "templar is unavailable", {
+        provider: PROVIDER, ...(e instanceof AppError ? { upstream: { code: e.code, ...(e.details ?? {}) } } : {}),
+      }, e);
+    }
+  }
+
+  private async load(stellarAddress: string): Promise<LendingPositionView[]> {
     const ua = await this.client.uaDerive(stellarAddress);
     if (!ua.exists) return [];
     const data = await this.client.positions(ua.accountId);
+    const hidden = Array.isArray(data.unavailable) ? data.unavailable : [];
+    if (hidden.length)
+      throw new AppError(502, "provider_unavailable", "templar could not read every position", { provider: PROVIDER, unavailable: hidden });
     const out: LendingPositionView[] = [];
+    const unmapped: unknown[] = [];
     for (const p of data.borrowPositions) {
       const col = typeof p.collateralAssetId === "string" ? byTemplar(p.collateralAssetId) : undefined;
       const debt = typeof p.assetId === "string" ? byTemplar(p.assetId) : undefined;
-      if (!col || !debt) continue; // an asset outside the registry table cannot be expressed as a LendingPositionView
+      if (!col || !debt) {
+        unmapped.push({ marketId: p.marketId, collateralAssetId: p.collateralAssetId, assetId: p.assetId });
+        continue;
+      }
       out.push({
         marketId: String(p.marketId),
         collateralAssetId: col.registryId,
@@ -357,6 +398,8 @@ export class TemplarPositionsSource implements PositionsSource {
         debt: { amount: rawAmount(p.debt, "debt"), decimals: debt.decimals },
       });
     }
+    if (unmapped.length)
+      throw new AppError(502, "provider_unavailable", "templar positions use assets outside the registry table", { provider: PROVIDER, unmapped });
     return out;
   }
 }
