@@ -87,7 +87,7 @@ export class PortfolioService {
   }
 }
 
-const CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)_([0-9a-f-]{36})$/;
+const CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 // created_at is stored with microseconds but handled as ms in JS; compare at ms resolution.
 const createdMs = sql`date_trunc('milliseconds', ${transactions.createdAt})`;
 

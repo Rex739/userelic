@@ -207,7 +207,7 @@ test("transactions: rows with identical created_at are neither dropped nor dupli
 
 test("transactions: invalid limit or cursor is 400 invalid_request", async () => {
   const a = await app(fakeStellar());
-  for (const q of ["limit=0", "limit=101", "limit=abc", "limit=1.5", "limit=-1", "cursor=garbage"]) {
+  for (const q of ["limit=0", "limit=101", "limit=abc", "limit=1.5", "limit=-1", "cursor=garbage", `cursor=2026-12-16T12:00:00.000Z_${"-".repeat(36)}`]) {
     const res = await a.inject({ url: `/v1/transactions/${ADDR}?${q}` });
     assert.equal(res.statusCode, 400, q);
     assert.equal(res.json().error.code, "invalid_request", q);
