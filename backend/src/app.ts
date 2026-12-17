@@ -1,5 +1,6 @@
 import Fastify from "fastify";
 import rateLimit from "@fastify/rate-limit";
+import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
 import type { Config } from "./config.ts";
 import type { Db } from "./db/client.ts";
@@ -39,8 +40,11 @@ export interface Deps {
   clients: Clients; // later tasks add fields
 }
 
+export const POST_LIMIT_PER_MIN = 60;
+export const GET_LIMIT_PER_MIN = 300;
+
 export function buildApp(deps: Deps): FastifyInstance {
-  const app = Fastify({ logger: deps.logger ?? false });
+  const app = Fastify({ logger: deps.logger ?? false, trustProxy: deps.config.trustProxy });
 
   app.setErrorHandler((err: any, req, reply) => {
     if (err instanceof AppError) {
@@ -65,19 +69,28 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.setNotFoundHandler((_req, reply) =>
     reply.status(404).send({ error: { code: "not_found", message: "route not found" } }));
 
-  healthRoutes(app, deps);
-  assetRoutes(app, deps);
-  swapRoutes(app, deps);
-  portfolioRoutes(app, deps);
-  liquidityRoutes(app, deps);
-  // Per-route limits only (routes opt in with config.rateLimit); Task 13 adds the global limiter. The limiter's
-  // onRoute hook must exist before a limited route is declared, so those routes are registered after it.
+  // Plugins first, then every route in a child scope: both plugins hook route registration (onRoute), so only
+  // routes declared after them are documented and limited.
+  app.register(swagger, {
+    openapi: { info: { title: "userelic backend", version: "0.1.0" }, servers: [{ url: "/" }] },
+  });
   app.register(rateLimit, {
-    global: false,
+    // Defaults for every route: 60/min per IP for POST, 300/min for everything else. Routes that set
+    // config.rateLimit (the lending and refresh routes, 5/min) override these.
+    global: true,
+    max: (req) => (req.method === "POST" ? POST_LIMIT_PER_MIN : GET_LIMIT_PER_MIN),
+    timeWindow: 60_000,
+    keyGenerator: (req) => `${req.method === "POST" ? "post" : "get"}:${req.ip}`,
     errorResponseBuilder: (_req, ctx) =>
       new AppError(429, "rate_limited", "too many requests; retry later", { limit: ctx.max, retryAfter: ctx.after }),
   });
   app.register(async (scope) => {
+    scope.get("/v1/openapi.json", { schema: { hide: true } }, async () => app.swagger());
+    healthRoutes(scope, deps);
+    assetRoutes(scope, deps);
+    swapRoutes(scope, deps);
+    portfolioRoutes(scope, deps);
+    liquidityRoutes(scope, deps);
     lendingRoutes(scope, deps);
     flowRoutes(scope, deps);
   });

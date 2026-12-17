@@ -30,6 +30,11 @@ export async function fetchJson(
       last = providerUnavailable(provider);
       continue;
     }
+    if (res.status === 429) {
+      // The provider is throttling us; that is not the client's mistake, so it is a 502 rather than a 4xx.
+      last = new AppError(502, "provider_unavailable", `${provider} is rate limiting requests`, { provider, status: 429 });
+      continue;
+    }
     if (!res.ok) {
       let body: unknown = text;
       try { body = parseJsonExact(text); } catch { /* keep raw text */ }

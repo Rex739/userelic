@@ -52,6 +52,7 @@ export const testConfig: Config = {
   soroswapBaseUrl: "https://api.soroswap.finance",
   nearRpcUrl: "https://rpc.mainnet.near.org",
   blendPools: [],
+  trustProxy: false,
 };
 
 export async function testDb(): Promise<Db> {

@@ -16,6 +16,8 @@ export interface Config {
   nearRpcUrl: string;
   /** Blend v2 pool contract ids to inspect for RWA collateral (discovery only). Empty = Blend not configured. */
   blendPools: string[];
+  /** Trust X-Forwarded-For (Fastify trustProxy) so per-IP rate limits see the client behind a reverse proxy. Default off. */
+  trustProxy: boolean;
 }
 
 export class ConfigError extends Error {
@@ -57,5 +59,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     soroswapBaseUrl: env.SOROSWAP_BASE_URL || "https://api.soroswap.finance",
     nearRpcUrl: env.NEAR_RPC_URL || "https://rpc.mainnet.near.org",
     blendPools: parseBlendPools(env.BLEND_POOLS),
+    trustProxy: /^(1|true)$/i.test(env.TRUST_PROXY ?? ""),
   };
 }
