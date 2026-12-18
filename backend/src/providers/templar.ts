@@ -6,6 +6,8 @@ import type { FetchLike } from "../http.ts";
 import type { BorrowOption, BorrowQuoteSource } from "../liquidity/compare.ts";
 import type { LendingPositionView, PositionsSource } from "../portfolio/service.ts";
 import type { PriceQuote, PriceSource } from "../valuation/service.ts";
+import { ETHERFUSE_ISSUER, MAINNET_USDC_ID } from "../registry/seed.ts";
+import { sacAddress } from "../stellar/assets.ts";
 
 const PROVIDER = "templar";
 
@@ -15,6 +17,13 @@ const PROVIDER = "templar";
  * accepted too. `decimals` are the decimals Templar amounts for that asset are expressed in; they are
  * assumed equal to the registry's (verify against the live /assets when a key exists).
  * Add rows when new assets turn up in /assets.
+ *
+ * USTRY, CETES and deJTRSY ids (and their decimals: 7, 7, 18) are from Templar's own public sources,
+ * github.com/Templar-Protocol/contracts @ 44811bbbe1e7ddd63e5f6118a74f02ce565160d7:
+ *  - docs/src/risk-parameters.md, mainnet markets ixlmustry-ixlmusdc.v1.tmplr.near, ixlmcetes-ixlmusdc.v1.tmplr.near
+ *    and ixlmdejtrsy-ixlmusdc-1.v1.tmplr.near (collateral token id + decimals columns);
+ *  - tools/manager/src/query/assets.rs, AssetAlias USTRY / CETES / DEJTRSY.
+ * Both list the Intents-prefixed spelling; the rows below use the /markets spelling (normTemplarId strips the prefix).
  */
 interface AssetRow { templarId: string; registryId: string; decimals: number }
 export const ASSET_TABLE: AssetRow[] = [
@@ -28,8 +37,24 @@ export const ASSET_TABLE: AssetRow[] = [
     registryId: "stellar:CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75", // Stellar USDC
     decimals: 7,
   },
+  {
+    templarId: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5yT2A5maKJqJQsuNg7BA6VG4S4ZATpqmKYLwYBsfEfh6e",
+    registryId: "stellar:" + sacAddress("USTRY", ETHERFUSE_ISSUER, "mainnet"), // USTRY (classic)
+    decimals: 7,
+  },
+  {
+    templarId: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5uBD3Wrr7pthp8XhJsreEcwTVnmjQ1wpbzkvHLEQf3ygS",
+    registryId: "stellar:" + sacAddress("CETES", ETHERFUSE_ISSUER, "mainnet"), // CETES (classic)
+    decimals: 7,
+  },
+  {
+    templarId: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5y5yhcUCbDKaCx4zNjEHQbwLAdvwucCecVzC5Ub7uNKEb",
+    registryId: "stellar:CBI7UCH5KGSVQRO5H4SUCZUTZABCITZLRHQQZTWL2TK4RZ72TAR6IHRV", // deJTRSY (Soroban)
+    decimals: 18,
+  },
 ];
-export const USDC_REGISTRY_ID = "stellar:CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+/** Templar lends on mainnet only, so its USDC is always the mainnet canonical id. */
+export const USDC_REGISTRY_ID = MAINNET_USDC_ID;
 
 export const normTemplarId = (id: string) => (id.startsWith("nep245:intents.near:nep245:") ? id.slice("nep245:intents.near:".length) : id);
 export const byTemplar = (id: string) => ASSET_TABLE.find((r) => r.templarId === normTemplarId(id));

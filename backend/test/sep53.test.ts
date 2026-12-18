@@ -175,29 +175,16 @@ const routes = (exists: boolean) => ({
   [`POST ${NEAR_RPC}/`]: () => ({ jsonrpc: "2.0", id: "userelic", result: { header: { hash: BLOCK, height: 1 } } }),
 });
 
-test("AccountService.ensure: existing account returns no signing step", async () => {
-  const ff = fakeFetch(routes(true));
-  const svc = new AccountService(new TemplarClient(cfg, ff), cfg, ff);
-  assert.deepEqual(await svc.ensure(undefined as never, G), { accountId: ACCT, exists: true });
-  assert.equal(ff.calls.some((r) => r.url.startsWith(NEAR_RPC)), false);
-});
-
-test("AccountService.ensure: missing account returns one sep53_message create step", async () => {
+test("AccountService.createMessage builds the SEP-53 create message with a fresh block and proof-of-work", async () => {
   const ff = fakeFetch(routes(false));
   const svc = new AccountService(new TemplarClient(cfg, ff), cfg, ff);
-  const r = await svc.ensure(undefined as never, G);
-  assert.equal(r.accountId, ACCT);
-  assert.equal(r.exists, false);
-  assert.equal(r.signing?.length, 1);
-  const step = r.signing![0]!;
-  assert.equal(step.kind, "sep53_message");
-  assert.equal(typeof step.description, "string");
-  const m = JSON.parse(step.message);
+  const r = await svc.createMessage(G);
+  assert.equal(typeof r.maxAgeSec, "number");
+  const m = JSON.parse(r.message);
   assert.deepEqual(m.payload.key, { Sep53: G });
   assert.equal(m.payload.block_hash, BLOCK);
   assert.equal(m.parameters.verifying_contract, "user0.tmplr.near");
   assert.ok(powBits(`${G},${BLOCK}`, m.payload.pow_nonce) >= 6);
-  assert.equal("flowId" in r, false);
   const rpc = ff.calls.find((c) => c.url.startsWith(NEAR_RPC))!;
   assert.deepEqual(await rpc.json(), { jsonrpc: "2.0", id: "userelic", method: "block", params: { finality: "final" } });
 });

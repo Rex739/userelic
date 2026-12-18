@@ -18,6 +18,10 @@ export interface Config {
   blendPools: string[];
   /** Trust X-Forwarded-For (Fastify trustProxy) so per-IP rate limits see the client behind a reverse proxy. Default off. */
   trustProxy: boolean;
+  /** Postgres pool size (DB_POOL_MAX, default 20). Flow advance/sign hold one connection for their whole locked step. */
+  dbPoolMax: number;
+  /** Contract id of the Circle testnet USDC SAC (USDC_TESTNET_CONTRACT); required when NETWORK=testnet. */
+  usdcTestnetContract?: string;
 }
 
 export class ConfigError extends Error {
@@ -46,6 +50,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (!env.DATABASE_URL) throw new ConfigError("DATABASE_URL is required");
   const port = env.PORT ? Number(env.PORT) : 8080;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ConfigError("PORT is invalid");
+  const dbPoolMax = env.DB_POOL_MAX ? Number(env.DB_POOL_MAX) : 20;
+  if (!Number.isInteger(dbPoolMax) || dbPoolMax < 1 || dbPoolMax > 1000) throw new ConfigError("DB_POOL_MAX is invalid");
   const d = DEFAULTS[network];
   return {
     network,
@@ -60,5 +66,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     nearRpcUrl: env.NEAR_RPC_URL || "https://rpc.mainnet.near.org",
     blendPools: parseBlendPools(env.BLEND_POOLS),
     trustProxy: /^(1|true)$/i.test(env.TRUST_PROXY ?? ""),
+    dbPoolMax,
+    usdcTestnetContract: env.USDC_TESTNET_CONTRACT || undefined,
   };
 }

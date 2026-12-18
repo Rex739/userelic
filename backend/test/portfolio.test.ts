@@ -126,12 +126,13 @@ test("GET /v1/portfolio/:address merges holdings, values them, lists unknown ass
   assert.deepEqual(b.openFlows, []);
 });
 
-test("portfolio without price/positions sources: USDC valued, rest unavailable, positions empty", async () => {
+test("portfolio without price/positions sources: USDC valued, rest unavailable, positions not_configured (null)", async () => {
   const a = await app(fakeStellar());
   const b = (await a.inject({ url: `/v1/portfolio/${ADDR}` })).json();
   assert.equal(b.valuation.totalUsd, "12500000");
   assert.equal(b.valuation.items.find((i: any) => i.assetId === JAAA).valuationStatus, "unavailable");
-  assert.deepEqual(b.lendingPositions, []);
+  assert.equal(b.lendingPositions, null); // mainnet without a source: unknown, never shown as empty
+  assert.equal(b.positionsStatus, "not_configured");
 });
 
 test("zero Soroban balances are omitted; contract addresses skip Horizon", async () => {
@@ -231,4 +232,47 @@ test("transactions: submitted rows are refreshed; a failing refresh returns the 
   assert.equal(items.find((i: any) => i.id === ok.id).status, "succeeded");
   assert.equal(items.find((i: any) => i.id === ok.id).result.ledger, 9);
   assert.equal(items.find((i: any) => i.id === bad.id).status, "submitted");
+});
+
+// ---- final review #3 / #1: per-holding and per-section degradation ----
+
+test("a failing token balance lists the holding as unavailable and keeps it out of the totals", async () => {
+  const stellar = fakeStellar({
+    getTokenBalance: async (c: string) => { if (c === JAAA.slice(8)) throw new Error("rpc trap"); return 0n; },
+  });
+  const a = await testApp({ config: mainnet, now: () => NOW, db: await testDb(), logger: false,
+    clients: { stellar, prices: prices({ [JAAA]: { usd: "1.0234" } }), positions: { positions: async () => [] } } });
+  const res = await a.inject({ url: `/v1/portfolio/${ADDR}` });
+  assert.equal(res.statusCode, 200, res.body);
+  const b = res.json();
+  const jaaa = b.holdings.find((h: any) => h.assetId === JAAA);
+  assert.equal(jaaa.amount, null);
+  assert.equal(jaaa.balanceStatus, "unavailable");
+  assert.equal(b.holdings.find((h: any) => h.assetId === USDC).balanceStatus, "ok");
+  assert.equal(b.valuation.totalUsd, "12500000");
+  assert.ok(b.valuation.excludedFromTotal.includes(JAAA));
+  assert.equal(b.valuation.items.some((i: any) => i.assetId === JAAA), false);
+  assert.equal(b.positionsStatus, "ok");
+  assert.deepEqual(b.lendingPositions, []);
+});
+
+test("a failing positions source is lendingPositions null + positionsStatus unavailable, never an empty list", async () => {
+  const { AppError } = await import("../src/errors.ts");
+  const positions: PositionsSource = { positions: async () => { throw new AppError(502, "provider_unavailable", "templar is unavailable"); } };
+  const a = await app(fakeStellar(), { positions });
+  const res = await a.inject({ url: `/v1/portfolio/${ADDR}` });
+  assert.equal(res.statusCode, 200, res.body);
+  const b = res.json();
+  assert.equal(b.lendingPositions, null);
+  assert.equal(b.positionsStatus, "unavailable");
+  assert.equal(b.positionsError.code, "provider_unavailable");
+  assert.equal(b.valuation.totalUsd, String(12_500_000)); // holdings still valued (deJAAA has no price here)
+});
+
+test("on testnet the portfolio reports lending positions as unsupported_network", async () => {
+  const stellar = fakeStellar({ getAccount: async () => account([]), getTokenBalance: async () => 0n });
+  const a = await testApp({ now: () => NOW, clients: { stellar } });
+  const b = (await a.inject({ url: `/v1/portfolio/${ADDR}` })).json();
+  assert.deepEqual(b.lendingPositions, []);
+  assert.equal(b.positionsStatus, "unsupported_network");
 });

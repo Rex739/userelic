@@ -53,6 +53,8 @@ export const testConfig: Config = {
   nearRpcUrl: "https://rpc.mainnet.near.org",
   blendPools: [],
   trustProxy: false,
+  dbPoolMax: 20,
+  usdcTestnetContract: TEST_USDC_CONTRACT,
 };
 
 export async function testDb(): Promise<Db> {
@@ -65,7 +67,7 @@ export async function testDb(): Promise<Db> {
 export async function testApp(over: Partial<Deps> = {}) {
   const config = over.config ?? testConfig;
   const db = over.db ?? (await testDb());
-  await syncRegistry(db, config.network, { usdcTestnetContract: TEST_USDC_CONTRACT, evidence: [] });
+  await syncRegistry(db, config.network, { usdcTestnetContract: config.usdcTestnetContract ?? TEST_USDC_CONTRACT, evidence: [] });
   const fetchFn = over.fetch ?? fakeFetch({});
   const app = buildApp({
     now: () => new Date(),

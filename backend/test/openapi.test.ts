@@ -106,3 +106,36 @@ test("roundtrip: evidence append matches the registry format and preserves exist
   const list = loadEvidence(file);
   assert.deepEqual(list.map((e) => [e.assetId, e.route, e.hashes]), [["stellar:C1", "buy", ["aa", "bb"]], ["stellar:C1", "sell", ["aa", "bb"]]]);
 });
+
+test("DB_POOL_MAX: default 20, configurable, validated", () => {
+  const env = { NETWORK: "testnet", DATABASE_URL: "postgres://x" };
+  assert.equal(loadConfig(env).dbPoolMax, 20);
+  assert.equal(loadConfig({ ...env, DB_POOL_MAX: "50" }).dbPoolMax, 50);
+  assert.throws(() => loadConfig({ ...env, DB_POOL_MAX: "0" }), /DB_POOL_MAX/);
+});
+
+test("roundtrip: every signing of a build is signed, confirmed once, then submitted in order", async () => {
+  const { signAndSubmit } = await import("../scripts/roundtrip.ts");
+  const signing = [
+    { xdr: "trust", description: "Add trustline", networkPassphrase: "p" },
+    { xdr: "swap", description: "Swap", networkPassphrase: "p" },
+  ];
+  const log: string[] = [];
+  const out = await signAndSubmit(signing, {
+    sign: async (r, i, n) => { log.push(`sign ${r.xdr} ${i + 1}/${n}`); return `signed-${r.xdr}`; },
+    confirm: async (n) => { log.push(`confirm ${n}`); return true; },
+    submit: async (x) => { log.push(`submit ${x}`); return { transaction: { hash: `h-${x}`, status: "succeeded" } }; },
+  });
+  assert.deepEqual(log, ["sign trust 1/2", "sign swap 2/2", "confirm 2", "submit signed-trust", "submit signed-swap"]);
+  assert.equal(out.transaction.hash, "h-signed-swap");
+  // a failed first transaction stops before the second is sent; a refused confirmation sends nothing
+  const sent: string[] = [];
+  await assert.rejects(signAndSubmit(signing, {
+    sign: async (r) => r.xdr, confirm: async () => true,
+    submit: async (x) => { sent.push(x); return { transaction: { hash: x, status: "failed" } }; },
+  }), /ended failed/);
+  assert.deepEqual(sent, ["trust"]);
+  await assert.rejects(signAndSubmit(signing, {
+    sign: async (r) => r.xdr, confirm: async () => false, submit: async () => { throw new Error("must not submit"); },
+  }), /aborted/);
+});

@@ -328,3 +328,83 @@ test("GET /v1/lending/markets: a non-not-found registry error is not swallowed",
     assert.equal(res.statusCode, 500);
   } finally { m.mock.restore(); }
 });
+
+// ---- final review: network gating (#1), asset table (#4), malformed market (#7), provider 401/403 (#10) ----
+
+test("on testnet every Templar lending route is 400 network_unsupported, even with a templar client wired", async () => {
+  const testnet: Config = { ...testConfig, templarApiKey: "tk_test" };
+  const ff = fakeFetch({ [`GET ${B}/markets`]: () => fx("markets") });
+  const app = await testApp({ config: testnet, fetch: ff, clients: { templar: new TemplarClient(testnet, ff) } });
+  const id = "00000000-0000-4000-8000-000000000000";
+  const body = { address: G, marketId: MARKET, amount: "1" };
+  const reqs = [
+    { method: "GET", url: "/v1/lending/markets" },
+    { method: "POST", url: "/v1/lending/account", payload: { address: G } },
+    { method: "POST", url: "/v1/lending/deposit", payload: body },
+    { method: "POST", url: "/v1/lending/borrow", payload: { ...body, borrowAmount: "1" } },
+    { method: "POST", url: "/v1/flows/" + id + "/refresh", payload: {} },
+    { method: "POST", url: "/v1/flows/" + id + "/sign", payload: { signature: "x" } },
+  ] as const;
+  for (const r of reqs) {
+    const res = await app.inject(r as any);
+    assert.equal(res.statusCode, 400, `${r.url}: ${res.body}`);
+    assert.equal(res.json().error.code, "network_unsupported");
+    assert.match(res.json().error.message, /mainnet-only/);
+  }
+  const app2 = await testApp({ config: testnet, fetch: ff, clients: { templar: new TemplarClient(testnet, ff) } }); // fresh 5/min budget
+  for (const t of ["repay", "withdraw"]) {
+    const res = await app2.inject({ method: "POST", url: `/v1/lending/${t}`, payload: body });
+    assert.equal(res.json().error.code, "network_unsupported");
+  }
+  assert.equal(ff.calls.length, 0);
+});
+
+test("createClients wires Templar (and its price/borrow/positions sources) only on mainnet", async () => {
+  const { createClients } = await import("../src/app.ts");
+  const db = undefined as never;
+  const t = createClients({ ...testConfig, templarApiKey: "tk" }, fakeFetch({}), db);
+  assert.equal(t.templar, undefined);
+  assert.equal(t.prices, undefined);
+  assert.equal(t.borrow, undefined);
+  assert.equal(t.positions, undefined);
+  assert.ok(t.stellar && t.soroswap);
+  const m = createClients({ ...cfg }, fakeFetch({}), db);
+  assert.ok(m.templar && m.prices && m.borrow && m.positions);
+});
+
+test("ASSET_TABLE maps USTRY, CETES and deJTRSY to their Templar ids with registry decimals", async () => {
+  const { byTemplar } = await import("../src/providers/templar.ts");
+  const { SEED_ASSETS } = await import("../src/registry/seed.ts");
+  const ids: Record<string, string> = {
+    USTRY: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5yT2A5maKJqJQsuNg7BA6VG4S4ZATpqmKYLwYBsfEfh6e",
+    CETES: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5uBD3Wrr7pthp8XhJsreEcwTVnmjQ1wpbzkvHLEQf3ygS",
+    deJTRSY: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5y5yhcUCbDKaCx4zNjEHQbwLAdvwucCecVzC5Ub7uNKEb",
+  };
+  for (const [code, tid] of Object.entries(ids)) {
+    const seed = SEED_ASSETS.find((a) => a.code === code)!;
+    for (const id of [tid, `nep245:intents.near:${tid}`]) {
+      const row = byTemplar(id);
+      assert.equal(row?.registryId, seed.id, code);
+      assert.equal(row?.decimals, seed.decimals, code);
+    }
+  }
+});
+
+test("GET /v1/lending/markets skips one malformed market and still returns the others", async () => {
+  const good = fx("markets");
+  const bad = { ...good.data[1], marketId: "broken", configuration: { borrow_mcr_maintenance: 1.2 } };
+  const app = await mainnetApp({ [`GET ${B}/markets`]: () => ({ ...good, data: [good.data[0], bad] }) });
+  const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.deepEqual(res.json().markets.map((m: any) => m.marketId), [MARKET]);
+});
+
+test("a provider 401/403 is 502 provider_unavailable (our misconfiguration), not a client error", async () => {
+  for (const status of [401, 403]) {
+    const app = await mainnetApp({ [`GET ${B}/markets`]: () => new Response("{}", { status }) });
+    const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.json().error.code, "provider_unavailable");
+    assert.equal(res.json().error.details.status, status);
+  }
+});

@@ -71,9 +71,9 @@ export class BlendDiscovery {
   async markets(poolIds: string[]): Promise<BlendMarketView[]> {
     if (poolIds.length === 0) return [];
     const all = await registry.list(this.db);
-    const usdc = all.find((a) => a.code === "USDC");
+    const usdc = await registry.usdc(this.db, this.config);
     if (!usdc) return [];
-    const rwas = all.filter((a) => a.code !== "USDC");
+    const rwas = all.filter((a) => a.id !== usdc.id);
     const out: BlendMarketView[] = [];
     for (const pool of poolIds) {
       const list = scValToNative(await this.stellar.simulateRead(pool, "get_reserve_list"));

@@ -2,11 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Keypair, Networks, Transaction, TransactionBuilder, nativeToScVal } from "@stellar/stellar-sdk";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Config } from "../src/config.ts";
 import type { Db } from "../src/db/client.ts";
 import { flowSteps } from "../src/db/schema.ts";
 import { FlowEngine, openFlowViews } from "../src/flows/engine.ts";
+import * as engineModule from "../src/flows/engine.ts";
 import { startWorker } from "../src/flows/worker.ts";
 import { ASSET_TABLE, TemplarClient } from "../src/providers/templar.ts";
 import { sacAddress } from "../src/stellar/assets.ts";
@@ -30,10 +31,9 @@ const E18 = 10n ** 18n;
 const COLLATERAL = (100n * E18).toString(); // 100 deJAAA ~ 102.34 USD at the fixture price
 
 // deJAAA is a Soroban token, and a Soroban transaction cannot carry the bridge memo, so collateral deposits are
-// exercised with a classic asset. The Templar id below is a test-only mapping for USTRY (classic, 7 decimals).
-const USTRY_T = "nep245:v2_1.omni.hot.tg:1100_testUSTRYtoken";
+// exercised with a classic asset: USTRY (classic, 7 decimals), mapped in ASSET_TABLE.
 const USTRY_ID = `stellar:${sacAddress("USTRY", "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "mainnet")}`;
-ASSET_TABLE.push({ templarId: USTRY_T, registryId: USTRY_ID, decimals: 7 });
+const USTRY_T = ASSET_TABLE.find((r) => r.registryId === USTRY_ID)!.templarId;
 const CMARKET = "iustry-ixlmusdc-1.v1.tmplr.near";
 const CCOLL = "1000000000"; // 100 USTRY at 1.05 = 105 USD -> at most 52.5 USDC
 const cmarket = () => ({ ...fx("markets").data[0], marketId: CMARKET, name: "USTRY/USDC", collateralAsset: USTRY_T });
@@ -47,7 +47,7 @@ const nearTx = (description: string, receiverId = "v2_1.omni.hot.tg") => ({
 type Handler = (req: Request) => Response | object;
 
 /** Fake Templar + Horizon + Stellar RPC + NEAR RPC with mutable state; RPC is dispatched by JSON-RPC method. */
-async function world(o: { exists?: boolean; db?: Db } = {}) {
+async function world(o: { exists?: boolean; db?: Db; stellarOpts?: { pollIntervalMs?: number; pollCapMs?: number } } = {}) {
   const kp = Keypair.random();
   const G = kp.publicKey();
   const clock = { ms: T0 };
@@ -109,7 +109,7 @@ async function world(o: { exists?: boolean; db?: Db } = {}) {
   }) as typeof fetch, { calls: inner.calls, unmatched: inner.unmatched });
   const db = o.db ?? (await testDb());
   const templar = new TemplarClient(cfg, ff);
-  const stellar = new StellarClient(cfg, ff, { pollIntervalMs: 0, pollCapMs: 20 });
+  const stellar = new StellarClient(cfg, ff, o.stellarOpts ?? { pollIntervalMs: 0, pollCapMs: 20 });
   const app = await testApp({ config: cfg, db, fetch: ff, now, clients: { templar, stellar }, ...(process.env.FLOW_LOG ? { logger: { level: "error" } } : {}) });
   const engine = () => new FlowEngine({ config: cfg, templar: new TemplarClient(cfg, ff), stellar, fetch: ff, now });
   const submits = () => inner.calls.filter((r) => r.method === "POST" && r.url.startsWith(`${B}/relay/submissions`));
@@ -216,7 +216,7 @@ test("full borrow: signed deposit lands, bridge credit is matched, prepare expan
     marketContract: CMARKET, accountId: ACCT, authMethod: "universal",
     publicKey: `ed25519:${base58Encode(w.kp.rawPublicKey())}`,
     borrowAmount: "500000000", collateralAmount: CCOLL,
-    collateralToken: { contract: "v2_1.omni.hot.tg", tokenType: "nep245", tokenId: "1100_testUSTRYtoken" },
+    collateralToken: { contract: "v2_1.omni.hot.tg", tokenType: "nep245", tokenId: USTRY_T.split(":").pop() },
   });
   const msg = JSON.parse(current(f).signing.message);
   assert.equal(msg.parameters.nonce, "3");
@@ -428,7 +428,7 @@ test("lending input validation: invalid_address and invalid_amount before any pr
   const res = await noKey.inject({ method: "POST", url: "/v1/lending/withdraw", payload: { address: w.G, marketId: MARKET, amount: "1" } });
   assert.equal(res.statusCode, 503);
   assert.equal(res.json().error.code, "provider_not_configured");
-  const unknown = await w.post("/v1/lending/withdraw", { address: w.G, marketId: "nope.near", amount: "1" });
+  const unknown = await (await world()).post("/v1/lending/withdraw", { address: w.G, marketId: "nope.near", amount: "1" }); // fresh 5/min budget
   assert.equal(unknown.statusCode, 400);
   assert.equal(unknown.json().error.code, "unknown_market");
 });
@@ -682,6 +682,7 @@ test("an expired Stellar transaction: GET marks it expired, refresh rebuilds it,
 
 test("lending POST routes and flow refresh are rate-limited per IP (5/min): the 6th is 429 rate_limited", async () => {
   const w = await world();
+  const fresh = await world(); // refresh shares the lending budget (see the shared-budget test), so use a new app
   for (let i = 0; i < 5; i++) {
     const res = await w.post("/v1/lending/withdraw", { address: w.G, marketId: MARKET, amount: COLLATERAL });
     assert.equal(res.statusCode, 200, res.body);
@@ -690,9 +691,9 @@ test("lending POST routes and flow refresh are rate-limited per IP (5/min): the 
   assert.equal(res.statusCode, 429);
   assert.equal(res.json().error.code, "rate_limited");
   const id = "00000000-0000-4000-8000-000000000000";
-  for (let i = 0; i < 5; i++) assert.equal((await w.post(`/v1/flows/${id}/refresh`, {})).statusCode, 404);
-  assert.equal((await w.post(`/v1/flows/${id}/refresh`, {})).statusCode, 429);
-  assert.notEqual((await w.get(`/v1/flows/${id}`)).statusCode, 429); // reads are not limited by it
+  for (let i = 0; i < 5; i++) assert.equal((await fresh.post(`/v1/flows/${id}/refresh`, {})).statusCode, 404);
+  assert.equal((await fresh.post(`/v1/flows/${id}/refresh`, {})).statusCode, 429);
+  assert.notEqual((await fresh.get(`/v1/flows/${id}`)).statusCode, 429); // reads are not limited by it
 });
 
 test("wait_withdraw fails when its prepare returned no transaction, instead of borrowing an earlier hash", async () => {
@@ -716,4 +717,33 @@ test("portfolio openFlows lists the address's active flows", async () => {
   assert.equal(res.statusCode, 200, res.body);
   assert.deepEqual(res.json().openFlows.map((x: any) => x.id), [v.id]);
   assert.deepEqual(await openFlowViews(w.db, Keypair.random().publicKey()), []);
+});
+
+// ---- final review #5 ----
+
+test("the flow engine caps its Stellar poll well below the client's: an unknown outcome returns submitted fast", { timeout: 30_000 }, async () => {
+  // Client default cap is 60s; the engine must not hold the flow lock (and a pool connection) that long.
+  const w = await world({ stellarOpts: { pollIntervalMs: 5 } });
+  w.s.rpc.getTransaction = () => ({ status: "NOT_FOUND" });
+  const v = (await w.post("/v1/lending/deposit", { address: w.G, marketId: CMARKET, amount: CCOLL })).json();
+  const engine = new FlowEngine({ config: cfg, templar: new TemplarClient(cfg, w.ff), stellar: new StellarClient(cfg, w.ff, { pollIntervalMs: 5 }),
+    fetch: w.ff, now: () => new Date(w.clock.ms), stellarPollCapMs: 50 });
+  const t0 = Date.now();
+  const f = await engine.sign(w.db, v.id, { signedXdr: w.signXdr(v.steps[0].signing.xdr) });
+  assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0}ms`); // the client alone would poll for 60s
+  assert.equal(f.steps[0].status, "submitted");
+  const [step] = await w.db.select().from(flowSteps).where(and(eq(flowSteps.flowId, v.id), eq(flowSteps.position, 0)));
+  assert.ok(step!.nextCheckAt, "next_check_at set so the worker re-checks via refresh");
+  assert.equal((engineModule as Record<string, unknown>).FLOW_STELLAR_POLL_CAP_MS, 5000);
+});
+
+test("PoW-heavy routes share one 5/min budget per IP: 3 account + 3 deposit -> the 6th is 429", async () => {
+  const w = await world();
+  const codes: number[] = [];
+  for (let i = 0; i < 3; i++) codes.push((await w.post("/v1/lending/account", { address: w.G })).statusCode);
+  for (let i = 0; i < 3; i++)
+    codes.push((await w.post("/v1/lending/deposit", { address: w.G, marketId: CMARKET, amount: CCOLL })).statusCode);
+  assert.deepEqual(codes, [200, 200, 200, 200, 200, 429]);
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal((await w.post(`/v1/flows/${id}/refresh`, {})).statusCode, 429); // same budget
 });

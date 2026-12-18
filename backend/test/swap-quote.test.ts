@@ -135,3 +135,12 @@ test("client.build posts quote, from and to", async () => {
   assert.equal(new URL(ff.calls[0].url).searchParams.get("network"), "mainnet");
   assert.equal(ff.calls[0].headers.get("authorization"), "Bearer sk_test");
 });
+
+test("a non-numeric price impact is treated as high risk", async () => {
+  for (const priceImpactPct of ["n/a", "Infinity"]) {
+    const { app } = await setup(() => ({ ...fx("quote-buy-1usdc"), priceImpactPct }));
+    const b = (await post(app, { assetId: JAAA, side: "buy", amount: "10000000" })).json();
+    assert.equal(b.risk.level, "high", priceImpactPct);
+    assert.ok(b.risk.reasons.includes("price_impact"));
+  }
+});

@@ -35,6 +35,10 @@ export async function fetchJson(
       last = new AppError(502, "provider_unavailable", `${provider} is rate limiting requests`, { provider, status: 429 });
       continue;
     }
+    if (res.status === 401 || res.status === 403) {
+      // Our credentials (API key) were refused: a server misconfiguration, never the client's fault. Not retried.
+      throw new AppError(502, "provider_unavailable", `${provider} refused our credentials`, { provider, status: res.status });
+    }
     if (!res.ok) {
       let body: unknown = text;
       try { body = parseJsonExact(text); } catch { /* keep raw text */ }

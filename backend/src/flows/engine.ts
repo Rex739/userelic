@@ -60,7 +60,16 @@ export interface EngineDeps {
   stellar?: StellarClient;
   fetch: FetchLike;
   now: () => Date;
+  /** Cap on the in-request Stellar poll after sending (default FLOW_STELLAR_POLL_CAP_MS). */
+  stellarPollCapMs?: number;
 }
+
+/**
+ * Sending a signed Stellar transaction happens under the flow's row lock (and so holds a pool connection); poll for
+ * its outcome only briefly. An unknown outcome leaves the step `submitted` with next_check_at, and the worker (or a
+ * read) resolves it later via StellarClient.refresh.
+ */
+export const FLOW_STELLAR_POLL_CAP_MS = 5_000;
 
 /** Re-check interval for a relayer submission or Stellar transaction still in flight. */
 export const POLL_MS = 5_000;
@@ -492,7 +501,10 @@ export class FlowEngine {
     const prior = (step.result ?? {}) as Obj;
     const rec = typeof prior.transactionId === "string"
       ? await stellar.refresh(tx, prior.transactionId)
-      : await stellar.submitSigned(tx, { xdr: (step.input as Obj).signedXdr, address: flow.address, kind: "bridge_deposit", flowStepId: step.id });
+      : await stellar.submitSigned(tx, {
+        xdr: (step.input as Obj).signedXdr, address: flow.address, kind: "bridge_deposit", flowStepId: step.id,
+        pollCapMs: this.d.stellarPollCapMs ?? FLOW_STELLAR_POLL_CAP_MS,
+      });
     const result = { transactionId: rec.id, hash: rec.hash, ...(rec.ledger !== undefined ? { ledger: rec.ledger } : {}) };
     if (rec.status === "succeeded") return this.updateStep(tx, step, { status: "succeeded", result, nextCheckAt: null });
     if (rec.status === "failed")

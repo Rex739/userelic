@@ -37,6 +37,31 @@ export function toUnits(decimal: string, decimals: number): string {
   return (BigInt(whole) * 10n ** BigInt(decimals) + BigInt(frac.padEnd(decimals, "0") || "0")).toString();
 }
 
+export interface Signing { xdr: string; description: string; networkPassphrase: string }
+export interface SubmitOut { transaction: { hash: string; status: string }; balances?: unknown }
+
+/**
+ * Every transaction of a build, in order (e.g. a trustline, then the swap one sequence number later): collect all
+ * signatures first, confirm once, then submit each and stop at the first that does not succeed. Returns the last
+ * submission (the swap), whose hash is the leg's evidence.
+ */
+export async function signAndSubmit(signing: Signing[], io: {
+  sign: (req: Signing, i: number, n: number) => Promise<string>;
+  confirm: (n: number) => Promise<boolean>;
+  submit: (signedXdr: string) => Promise<SubmitOut>;
+}): Promise<SubmitOut> {
+  if (signing.length === 0) throw new Error("the build returned no transaction to sign");
+  const signed: string[] = [];
+  for (let i = 0; i < signing.length; i++) signed.push(await io.sign(signing[i]!, i, signing.length));
+  if (!(await io.confirm(signing.length))) throw new Error("aborted: nothing submitted for this leg");
+  let out: SubmitOut | undefined;
+  for (const xdr of signed) {
+    out = await io.submit(xdr);
+    if (out.transaction.status !== "succeeded") throw new Error(`transaction ${out.transaction.hash} ended ${out.transaction.status}`);
+  }
+  return out!;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -64,13 +89,15 @@ async function main() {
     console.log(`\n${side.toUpperCase()} on ${network}: pay ${quote.amountIn} (${quote.decimalsIn} decimals), receive about ${quote.amountOut}, ` +
       `min ${quote.minOut}, price impact ${quote.priceImpactPct}%, risk ${quote.risk.level}`);
     const built = await api("POST", "/v1/swap/build", { quoteId: quote.quoteId, address: args.address });
-    if (built.signing.length !== 1) throw new Error(`expected exactly one transaction to sign, got ${built.signing.length}`);
-    console.log(`\nSign this XDR (${built.signing[0].description}) on network passphrase "${built.signing[0].networkPassphrase}":\n\n${built.signing[0].xdr}\n`);
-    const signedXdr = await readSigned();
-    if (network === "mainnet" && (await ask("This submits a REAL mainnet transaction. type YES to continue: ")) !== "YES")
-      throw new Error("aborted: nothing submitted for this leg");
-    const out = await api("POST", "/v1/swap/submit", { quoteId: quote.quoteId, address: args.address, signedXdr });
-    if (out.transaction.status !== "succeeded") throw new Error(`transaction ${out.transaction.hash} ended ${out.transaction.status}`);
+    const out = await signAndSubmit(built.signing as Signing[], {
+      sign: async (req, i, n) => {
+        console.log(`\nSign XDR ${i + 1} of ${n} (${req.description}) on network passphrase "${req.networkPassphrase}":\n\n${req.xdr}\n`);
+        return readSigned();
+      },
+      confirm: async (n) => network !== "mainnet" ||
+        (await ask(`This submits ${n} REAL mainnet transaction(s). type YES to continue: `)) === "YES",
+      submit: (signedXdr) => api("POST", "/v1/swap/submit", { quoteId: quote.quoteId, address: args.address, signedXdr }),
+    });
     console.log(`${side} confirmed: ${out.transaction.hash}`);
     return { hash: out.transaction.hash as string, quote, balances: out.balances as { assetId: string; balance: string }[] | undefined };
   };

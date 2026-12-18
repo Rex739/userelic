@@ -40,6 +40,8 @@ export interface SubmitInput {
   kind: string;
   quoteId?: string;
   flowStepId?: string;
+  /** Per-call poll cap (ms); the shorter of this and the client's pollCapMs applies. */
+  pollCapMs?: number;
 }
 export interface StellarClientOptions {
   pollIntervalMs?: number;
@@ -209,7 +211,7 @@ export class StellarClient {
     if (prior) {
       if (prior.status !== "submitted") return this.toRecord(prior);
       // Same hash and sequence number, so re-sending can never apply twice.
-      return (await this.sendAndPoll(db, prior.id, prior.hash!, input.xdr)) ?? this.reenter(db, input, reentries);
+      return (await this.sendAndPoll(db, prior.id, prior.hash!, input.xdr, false, input.pollCapMs)) ?? this.reenter(db, input, reentries);
     }
 
     const hash = this.verifyEnvelope(input.xdr, input.address);
@@ -225,11 +227,11 @@ export class StellarClient {
       if (!row) return this.reenter(db, input, reentries); // winner deleted its row (TRY_AGAIN_LATER)
       if (row.status !== "submitted") return this.toRecord(row);
       // Winner sends; we only poll.
-      return (await this.sendAndPoll(db, row.id, row.hash!)) ?? this.reenter(db, input, reentries);
+      return (await this.sendAndPoll(db, row.id, row.hash!, undefined, false, input.pollCapMs)) ?? this.reenter(db, input, reentries);
     }
     const id = inserted[0].id;
 
-    return (await this.sendAndPoll(db, id, hash, input.xdr, true))!;
+    return (await this.sendAndPoll(db, id, hash, input.xdr, true, input.pollCapMs))!;
   }
 
   private reenter(db: Db, input: SubmitInput, reentries: number): Promise<TxRecord> {
@@ -275,7 +277,7 @@ export class StellarClient {
   }
 
   /** Returns undefined only when a poll-only caller finds its row deleted. */
-  private async sendAndPoll(db: Db, id: string, hash: string, envelope?: string, fresh = false): Promise<TxRecord | undefined> {
+  private async sendAndPoll(db: Db, id: string, hash: string, envelope?: string, fresh = false, pollCapMs?: number): Promise<TxRecord | undefined> {
     if (envelope && !fresh) {
       // An earlier send may have landed (timeout/5xx); never re-send a transaction that is already known.
       const look = await this.lookup(hash);
@@ -305,7 +307,7 @@ export class StellarClient {
       throw providerUnavailable("stellar-rpc");
     }
 
-    const deadline = Date.now() + this.pollCapMs;
+    const deadline = Date.now() + Math.min(this.pollCapMs, pollCapMs ?? Infinity);
     for (;;) {
       if (!envelope) { // race loser: the winner may already have finalized (or deleted) the row
         const cur = await this.getRow(db, id);

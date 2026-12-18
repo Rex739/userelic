@@ -3,6 +3,7 @@ import type { Db } from "../db/client.ts";
 import type { RouteState } from "../db/schema.ts";
 import { parseAmount } from "../amounts.ts";
 import { registry } from "../registry/service.ts";
+import { usdcAssetId } from "../registry/seed.ts";
 import type { SwapService } from "../swap/service.ts";
 import { ValuationService } from "../valuation/service.ts";
 import type { PriceSource } from "../valuation/service.ts";
@@ -83,9 +84,8 @@ export class LiquidityService {
   async compare(db: Db, input: { assetId: string; amount: string }): Promise<CompareView> {
     const amount = parseAmount(input.amount);
     const asset = await registry.get(db, input.assetId);
-    const usdc = (await registry.list(db)).find((a) => a.code === "USDC");
-
-    const valuation = await new ValuationService(this.prices, this.now, usdc?.id, (e) => this.log("valuation failed", e))
+    
+    const valuation = await new ValuationService(this.prices, this.now, usdcAssetId(this.config), (e) => this.log("valuation failed", e))
       .value([{ assetId: asset.id, amount, decimals: asset.decimals }]);
     const item = valuation.items[0];
     const nav = item && item.valuationStatus === "ok" && item.value !== null ? BigInt(item.value) : null;
@@ -120,6 +120,8 @@ export class LiquidityService {
       routes.push(this.unavailable("borrow", "templar", "not_configured", "minutes", "medium", borrowState));
     } else if (nav === null) {
       routes.push(this.unavailable("borrow", "templar", "nav_unavailable", "minutes", "medium", borrowState));
+    } else if (borrowR.value.length === 0) {
+      routes.push(this.unavailable("borrow", "templar", "no_market", "minutes", "medium", borrowState));
     } else {
       const policyCap = (nav * LTV_NUM) / LTV_DEN;
       for (const o of borrowR.value) {
@@ -127,7 +129,8 @@ export class LiquidityService {
         if (o.maxBorrow < out) out = o.maxBorrow;
         if (o.availableLiquidity < out) out = o.availableLiquidity;
         routes.push({
-          kind: "borrow", provider: o.provider, available: true, usdcOut: out.toString(), costUsdc: "0",
+          // Borrowing costs interest over an unknown term: the cost is not a number we can state (APR is in details).
+          kind: "borrow", provider: o.provider, available: true, usdcOut: out.toString(), costUsdc: "unknown",
           settlement: "minutes", risk: "medium", state: borrowState,
           details: {
             marketId: o.marketId, aprPct: o.aprPct, liquidationRatio: o.liquidationRatio, ltvPolicyPct: "50",

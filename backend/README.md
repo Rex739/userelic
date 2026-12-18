@@ -28,25 +28,42 @@ The OpenAPI document is served at `GET /v1/openapi.json`.
 | `USDC_TESTNET_CONTRACT` | when `NETWORK=testnet` | Circle testnet USDC SAC contract id (`C...`) |
 | `SOROBAN_RPC_URL`, `HORIZON_URL` | no | default to the public endpoints for the network |
 | `SOROSWAP_API_KEY`, `SOROSWAP_BASE_URL` | no | Soroswap quotes/builds; default base `https://api.soroswap.finance` |
-| `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions; without a key lending routes return 503 `provider_not_configured`. Default base `https://api.templarfi.org/v1` |
+| `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). On mainnet without a key, lending routes return 503 `provider_not_configured`. Default base `https://api.templarfi.org/v1` |
 | `NEAR_RPC_URL` | no | NEAR RPC, used only for a recent block hash when creating a universal account. Default `https://rpc.mainnet.near.org` |
 | `BLEND_POOLS` | no | comma-separated Blend v2 pool contract ids to inspect for RWA collateral (discovery only) |
+| `DB_POOL_MAX` | no | Postgres pool size, default `20`. A flow sign/refresh holds one connection (and the flow's row lock) while it talks to the network, so keep this above the expected concurrent flow requests plus the worker |
 | `TRUST_PROXY` | no | `true`/`1` when behind a reverse proxy, so per-IP rate limits use `X-Forwarded-For`. Default off; leave off when exposed directly, or clients can spoof their IP |
+
+## Networks
+
+Templar lends on NEAR mainnet against Stellar **mainnet** assets: its bridge is fixed to `stellar:mainnet`, and the
+universal account derived from a `G...` key is the same on either network. So Templar (lending, prices, positions) is
+wired only when `NETWORK=mainnet`. On testnet:
+
+- `GET /v1/lending/markets`, `POST /v1/lending/account|deposit|borrow|repay|withdraw` and
+  `POST /v1/flows/:id/refresh|sign` return 400 `network_unsupported` ("Templar lending is mainnet-only").
+- `GET /v1/portfolio/:address` returns `lendingPositions: []` with `positionsStatus: "unsupported_network"`.
+- Swaps, assets, portfolio balances and transactions work as usual against testnet.
+
+The registry holds only the configured network's assets: each startup sync deletes rows of the other network. USDC is
+always resolved by its seeded id (mainnet SAC, or `stellar:<USDC_TESTNET_CONTRACT>`), never by asset code.
 
 ## Rate limits
 
-Per IP, per minute: 60 for POST routes, 300 for other routes (counted separately). Starting a lending flow
-(`/v1/lending/account|deposit|borrow|repay|withdraw`) and `POST /v1/flows/:id/refresh` are stricter, 5 per minute,
-because they can cost server-side proof-of-work. Over the limit: `429` `rate_limited`. A throttled *provider* is a
-`502 provider_unavailable` with `details.status: 429`.
+Per IP, per minute: 60 for POST routes, 300 for other routes (counted separately). The proof-of-work routes —
+`POST /v1/lending/account|deposit|borrow|repay|withdraw` and `POST /v1/flows/:id/refresh` — instead share **one**
+budget of 5 per minute per IP across all of them (e.g. 3 account calls + 2 deposits use it up). Over the limit: `429`
+`rate_limited`. A throttled *provider* is a
+`502 provider_unavailable` with `details.status: 429`; a provider refusing our API key (401/403) is also a
+`502 provider_unavailable` (with `details.status`), since it is a server misconfiguration.
 
 ## Endpoints
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/health` | liveness, network, which providers are configured |
+| `GET /v1/health` | liveness, network, which providers are configured (`templar: "unsupported_network"` on testnet) |
 | `GET /v1/assets` | registry with per-route state (`live`, `unverified`, `disabled`) |
-| `GET /v1/portfolio/:address` | balances, positions, valuation, open flows |
+| `GET /v1/portfolio/:address` | balances, positions, valuation, open flows (see [Portfolio](#portfolio)) |
 | `GET /v1/transactions/:address?limit&cursor` | activity with hashes and status |
 | `POST /v1/swap/quote` | buy or sell quote |
 | `POST /v1/swap/build` | unsigned XDR(s) for a quote |
@@ -76,6 +93,28 @@ Then `POST /v1/swap/build {quoteId, address}` returns `signing: [{ kind: "stella
 and `POST /v1/swap/submit {quoteId, address, signedXdr}` returns `{ transaction: { hash, status, ledger }, balances }`.
 Error example: `{ "error": { "code": "invalid_amount", "message": "…" } }`.
 
+## Portfolio
+
+`GET /v1/portfolio/:address` degrades per holding and per section instead of failing as a whole:
+
+```json
+{ "address": "G…", "network": "mainnet",
+  "holdings": [
+    { "assetId": "stellar:CCW6…", "code": "USDC", "amount": "12500000", "decimals": 7, "known": true, "balanceStatus": "ok" },
+    { "assetId": "stellar:CC64…", "code": "deJAAA", "amount": null, "decimals": 18, "known": true, "balanceStatus": "unavailable" } ],
+  "lendingPositions": null, "positionsStatus": "unavailable",
+  "positionsError": { "code": "provider_unavailable", "message": "templar is unavailable" },
+  "openFlows": [],
+  "valuation": { "items": [ … ], "totalUsd": "12500000", "valueDecimals": 7, "excludedFromTotal": ["stellar:CC64…"] } }
+```
+
+- A token balance that cannot be read is listed with `amount: null`, `balanceStatus: "unavailable"`, left out of
+  `valuation.items` and the total, and named in `excludedFromTotal`. A failed read is never shown as zero.
+- `positionsStatus`: `ok` (`lendingPositions` is the full list), `unavailable` (the source failed; `lendingPositions`
+  is `null` — debt is unknown, never shown as empty — and `positionsError.code` says why), `not_configured` (mainnet
+  without a Templar key; `null`), `unsupported_network` (testnet; `[]`).
+- The Horizon account read (classic balances) is still required: if it fails the request is a 502.
+
 ## Signing model
 
 Every response that needs the user's signature carries a `signing` entry; the backend only ever receives signatures.
@@ -103,13 +142,23 @@ node scripts/roundtrip.ts --asset stellar:<contract> --address G... --usdc 1 [--
 
 It prints each unsigned XDR; sign it in your wallet or Stellar Lab and paste the signed XDR (or `@path/to/file`, since
 terminals truncate very long pasted lines). The script never touches secret keys. On mainnet it prints the network and
-amounts and requires typing `YES` before each submission; testnet runs proceed without the prompt. On success it appends
-`buy` and `sell` records with both hashes.
+amounts and requires typing `YES` before each leg's submissions; testnet runs proceed without the prompt. When a build
+returns several transactions (a trustline, then the swap), it asks for each signed XDR in order, then submits them in
+that order and stops at the first that does not succeed. On success it appends `buy` and `sell` records with both
+swap hashes.
 
 ## Known limitations
 
-1. Deposits of Soroban-token collateral (deJAAA, deJTRSY) are refused with 400 `deposit_unsupported`: Soroban
-   transactions cannot carry the bridge memo. Pending confirmation from Templar.
+1. New collateral. The Templar asset table maps deJAAA, deJTRSY, USTRY, CETES and USDC (ids from Templar's public
+   `Templar-Protocol/contracts` repo, `docs/src/risk-parameters.md`, cited in `src/providers/templar.ts`).
+   - **USTRY and CETES** (classic assets) can take new collateral: the deposit flow pays the bridge with a memo.
+   - **deJAAA and deJTRSY** (Soroban tokens) cannot: deposits are refused with 400 `deposit_unsupported`, because a
+     Soroban transaction cannot carry the memo the bridge needs to attribute the deposit. Their markets still work for
+     borrow/repay/withdraw against collateral already in the user's Templar account (deposited by other means).
+     Pending a memo-equivalent from Templar/HOT.
+   - Any other Templar market (e.g. XLM, BTC collateral) has unmapped collateral (`collateralAssetId: null`) and
+     cannot be used through this API.
+   - The bridge deposit path for USTRY/CETES is unverified live (no round trip has been run).
 2. The Templar and Blend request shapes were built from their OpenAPI and contract sources and are unverified against the
    live services.
 3. Routes stay `unverified` until the round-trip script records evidence hashes.

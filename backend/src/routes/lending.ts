@@ -1,6 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
-import type { Deps } from "../app.ts";
+import type { Deps, RouteHook } from "../app.ts";
+import type { Config } from "../config.ts";
 import type { RouteState } from "../db/schema.ts";
 import { AppError, badRequest } from "../errors.ts";
 import { isStellarAccount } from "../http.ts";
@@ -11,6 +12,7 @@ import { LendingFlows, parseLendingBody } from "../flows/lending.ts";
 import type { LendingBody } from "../flows/lending.ts";
 import { flowEngine } from "./flows.ts";
 
+/** Kept for callers/tests: the shared proof-of-work budget (app.ts POW_LIMIT_PER_MIN). */
 export const ACCOUNT_RATE_LIMIT_PER_MIN = 5;
 const AccountBody = Type.Object({ address: Type.String() });
 // Amounts are validated by parseAmount (invalid_amount) and the address by StrKey (invalid_address), not the schema.
@@ -18,10 +20,22 @@ const LendingBodySchema = Type.Object({
   address: Type.String(), marketId: Type.String({ minLength: 1 }), amount: Type.Optional(Type.String()),
   collateralAmount: Type.Optional(Type.String()), borrowAmount: Type.Optional(Type.String()),
 });
+/**
+ * Templar lends on NEAR mainnet against Stellar mainnet assets; its bridge is hard-wired to stellar:mainnet and the
+ * universal account derived from a G key is the same on both networks. On testnet every lending route refuses.
+ */
+export function assertLendingNetwork(config: Config): void {
+  if (config.network !== "mainnet")
+    throw new AppError(400, "network_unsupported", "Templar lending is mainnet-only", { network: config.network });
+}
 const notConfigured = () => new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: "templar" });
 
-export function lendingRoutes(app: FastifyInstance, deps: Deps) {
+export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteHook) {
+  // Proof-of-work routes: one shared 5/min per-IP budget (powLimit) instead of the global defaults.
+  const pow = { config: { rateLimit: false as const }, onRequest: powLimit };
+
   app.get("/v1/lending/markets", async (req) => {
+    assertLendingNetwork(deps.config);
     const templar = deps.clients.templar;
     const blend = deps.clients.blend;
     const pools = deps.config.blendPools;
@@ -30,7 +44,14 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
     if (templar) {
       for (const m of await templar.markets()) {
         if (m.status !== undefined && m.status !== "active") continue;
-        const view = toMarketView(m);
+        let view;
+        try {
+          view = toMarketView(m);
+        } catch (err) {
+          if (!(err instanceof AppError && err.code === "provider_unavailable")) throw err;
+          req.log.warn({ err, marketId: m.marketId }, "malformed templar market; skipping it");
+          continue;
+        }
         let state: RouteState = "unverified";
         if (view.collateralAssetId) {
           try {
@@ -58,9 +79,9 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
   // Universal account for a Stellar key: exists, or an `account` flow whose one step is the SEP-53 create message.
   // Rate-limited: a missing account costs ~2^17 server-side hashes of proof-of-work.
   app.post("/v1/lending/account", {
-    schema: { body: AccountBody },
-    config: { rateLimit: { max: ACCOUNT_RATE_LIMIT_PER_MIN, timeWindow: 60_000 } },
+    schema: { body: AccountBody }, ...pow,
   }, async (req) => {
+    assertLendingNetwork(deps.config);
     const { address } = req.body as { address: string };
     if (!isStellarAccount(address)) throw badRequest("invalid_address", "expected a Stellar G... account address");
     const templar = deps.clients.templar;
@@ -75,9 +96,9 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps) {
   for (const type of ["deposit", "borrow", "repay", "withdraw"] as const) {
     // Rate-limited like /account: starting a flow for an address without a universal account mines a proof-of-work.
     app.post(`/v1/lending/${type}`, {
-      schema: { body: LendingBodySchema },
-      config: { rateLimit: { max: ACCOUNT_RATE_LIMIT_PER_MIN, timeWindow: 60_000 } },
+      schema: { body: LendingBodySchema }, ...pow,
     }, async (req) => {
+      assertLendingNetwork(deps.config);
       const input = parseLendingBody(type, req.body as LendingBody);
       const templar = deps.clients.templar;
       if (!templar) throw notConfigured();

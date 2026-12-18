@@ -2,9 +2,10 @@ import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { transactions } from "../db/schema.ts";
-import { badRequest } from "../errors.ts";
+import { AppError, badRequest } from "../errors.ts";
 import { isContractId, assertAddress } from "../http.ts";
 import { registry } from "../registry/service.ts";
+import { usdcAssetId } from "../registry/seed.ts";
 import type { StellarClient } from "../stellar/client.ts";
 import { ValuationService } from "../valuation/service.ts";
 import { openFlowViews } from "../flows/engine.ts";
@@ -27,15 +28,24 @@ export interface HoldingView {
   assetId: string;
   code: string;
   issuer?: string;
-  amount: string;
+  amount: string | null; // null when the balance could not be read (balanceStatus "unavailable")
   decimals: number;
   known: boolean;
+  balanceStatus: "ok" | "unavailable";
 }
+/**
+ * ok: lendingPositions is the full list. unavailable: the source failed; lendingPositions is null (debt unknown,
+ * never shown as empty). not_configured: no positions source on mainnet (no Templar key); null too.
+ * unsupported_network: Templar lending is mainnet-only, so on testnet there are no positions ([]).
+ */
+export type PositionsStatus = "ok" | "unavailable" | "not_configured" | "unsupported_network";
 export interface PortfolioView {
   address: string;
   network: string;
   holdings: HoldingView[];
-  lendingPositions: LendingPositionView[];
+  lendingPositions: LendingPositionView[] | null;
+  positionsStatus: PositionsStatus;
+  positionsError?: { code: string; message: string };
   openFlows: FlowView[];
   valuation: Valuation;
 }
@@ -68,23 +78,52 @@ export class PortfolioService {
         known.add(b.assetId);
         holdings.push({
           assetId: b.assetId, code: a?.code ?? b.code, ...(a?.issuer ?? b.issuer ? { issuer: a?.issuer ?? b.issuer } : {}),
-          amount: b.balance.toString(), decimals: a?.decimals ?? b.decimals, known: a !== undefined,
+          amount: b.balance.toString(), decimals: a?.decimals ?? b.decimals, known: a !== undefined, balanceStatus: "ok",
         });
       }
     }
     const tokens = assets.filter((a) => a.kind === "soroban" && !known.has(a.id));
-    const bals = await Promise.all(tokens.map((a) => stellar.getTokenBalance(a.contractId, address)));
+    // Per token: one failing balance read degrades that holding only. A failure is never read as zero.
+    const bals = await Promise.allSettled(tokens.map((a) => stellar.getTokenBalance(a.contractId, address)));
+    const unavailable: string[] = [];
     tokens.forEach((a, i) => {
-      if (bals[i] > 0n)
-        holdings.push({ assetId: a.id, code: a.code, amount: bals[i].toString(), decimals: a.decimals, known: true });
+      const r = bals[i]!;
+      if (r.status === "rejected") {
+        this.d.log?.(`token balance for ${a.id} failed`, r.reason);
+        unavailable.push(a.id);
+        holdings.push({ assetId: a.id, code: a.code, amount: null, decimals: a.decimals, known: true, balanceStatus: "unavailable" });
+      } else if (r.value > 0n) {
+        holdings.push({ assetId: a.id, code: a.code, amount: r.value.toString(), decimals: a.decimals, known: true, balanceStatus: "ok" });
+      }
     });
 
-    const usdc = assets.find((a) => a.code === "USDC");
-    const valuation = await new ValuationService(this.d.prices, this.d.now, usdc?.id,
+    const valuation = await new ValuationService(this.d.prices, this.d.now, usdcAssetId(this.d.config),
       (e) => this.d.log?.("price source failed", e))
-      .value(holdings.map((h) => ({ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals })));
-    const lendingPositions = (await this.d.positions?.positions(address)) ?? [];
-    return { address, network: this.d.config.network, holdings, lendingPositions, openFlows: await openFlowViews(db, address, this.d.now()), valuation };
+      .value(holdings.flatMap((h) => (h.amount === null ? [] : [{ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals }])));
+    valuation.excludedFromTotal.push(...unavailable);
+    return {
+      address, network: this.d.config.network, holdings, ...(await this.positions(address)),
+      openFlows: await openFlowViews(db, address, this.d.now()), valuation,
+    };
+  }
+
+  private async positions(address: string): Promise<Pick<PortfolioView, "lendingPositions" | "positionsStatus" | "positionsError">> {
+    if (this.d.config.network !== "mainnet") return { lendingPositions: [], positionsStatus: "unsupported_network" };
+    const source = this.d.positions;
+    if (!source) return { lendingPositions: null, positionsStatus: "not_configured" };
+    try {
+      return { lendingPositions: await source.positions(address), positionsStatus: "ok" };
+    } catch (err) {
+      this.d.log?.("lending positions failed", err);
+      const e = err as { code?: unknown; message?: unknown };
+      return {
+        lendingPositions: null, positionsStatus: "unavailable",
+        positionsError: {
+          code: typeof e?.code === "string" ? e.code : "provider_unavailable",
+          message: e instanceof AppError ? e.message : "lending positions are unavailable",
+        },
+      };
+    }
   }
 }
 

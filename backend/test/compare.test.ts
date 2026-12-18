@@ -72,7 +72,7 @@ test("compare returns sell, borrow (capped at 50% NAV) and redeem, ranked", asyn
   assert.equal(sell.costUsdc, "8987655");
   assert.equal(sell.settlement, "instant");
   assert.equal(borrow.usdcOut, "5000000");
-  assert.equal(borrow.costUsdc, "0");
+  assert.equal(borrow.costUsdc, "unknown"); // interest over an unknown term; APR is in details
   assert.equal(borrow.settlement, "minutes");
   assert.equal(borrow.details.aprPct, "4.5");
   assert.equal(redeem.available, false);
@@ -135,4 +135,14 @@ test("validation: bad amount 400 and unknown asset 404 never call a provider", a
   assert.equal(u.statusCode, 404);
   assert.equal(u.json().error.code, "unknown_asset");
   assert.equal(ff.calls.length, 0);
+});
+
+test("borrow source with no market for the asset: one unavailable borrow route, no_market", async () => {
+  const borrow: BorrowQuoteSource = { async borrowOptions() { return []; } };
+  const { app } = await setup(() => fx("quote-sell"), { prices: prices("1"), borrow });
+  const b = (await post(app, { assetId: JAAA, amount: ONE.toString() })).json();
+  const bo = b.routes.filter((x: any) => x.kind === "borrow");
+  assert.equal(bo.length, 1);
+  assert.equal(bo[0].available, false);
+  assert.equal(bo[0].unavailableReason, "no_market");
 });

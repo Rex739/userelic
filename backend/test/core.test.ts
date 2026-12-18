@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config.ts";
 import { parseAmount, toUnits, fromUnits, parseJsonExact } from "../src/amounts.ts";
 import { AppError } from "../src/errors.ts";
 import { fetchJson, assertAddress } from "../src/http.ts";
-import { fakeFetch, testApp } from "./helpers.ts";
+import { fakeFetch, testApp, testConfig } from "./helpers.ts";
 
 test("loadConfig requires explicit NETWORK", () => {
   assert.throws(() => loadConfig({ DATABASE_URL: "postgres://x" }), /NETWORK/);
@@ -40,7 +40,9 @@ test("GET /v1/health", async () => {
   const app = await testApp();
   const r = await app.inject("/v1/health");
   assert.equal(r.statusCode, 200);
-  assert.deepEqual(r.json().providers, { soroswap: "missing_key", templar: "missing_key" });
+  assert.deepEqual(r.json().providers, { soroswap: "missing_key", templar: "unsupported_network" }); // testnet
+  const m = await testApp({ config: { ...testConfig, network: "mainnet" } });
+  assert.deepEqual((await m.inject("/v1/health")).json().providers, { soroswap: "missing_key", templar: "missing_key" });
 });
 test("fakeFetch unmatched requests are recorded and not mapped to 502", async () => {
   const f = fakeFetch({ "GET https://p/ok": () => ({ ok: true }) });

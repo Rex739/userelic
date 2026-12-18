@@ -80,3 +80,25 @@ test("testnet testApp seeds USDC", async () => {
   const r = await (await testApp()).inject("/v1/assets");
   assert.equal(r.json().assets.length, 1);
 });
+
+test("sync drops the other network's rows; USDC resolves by its canonical id for the current network", async () => {
+  const { assets } = await import("../src/db/schema.ts");
+  const { registry, syncRegistry } = await import("../src/registry/service.ts");
+  const { usdcAssetId } = await import("../src/registry/seed.ts");
+  const testnetUsdc = StrKey.encodeContract(Buffer.alloc(32, 9));
+  const db = await testDb();
+  await syncRegistry(db, "testnet", { usdcTestnetContract: testnetUsdc, evidence: [] });
+  assert.deepEqual((await db.select().from(assets)).map((a) => a.id), [`stellar:${testnetUsdc}`]);
+  await syncRegistry(db, "mainnet", { evidence: [] });
+  const ids = (await db.select().from(assets)).map((a) => a.id).sort();
+  assert.deepEqual(ids, SEED_ASSETS.map((a) => a.id).sort()); // the testnet USDC row is gone
+  const mainnet = { ...testConfig, network: "mainnet" as const };
+  assert.equal(usdcAssetId(mainnet), USDC_ID);
+  assert.equal((await registry.usdc(db, mainnet))?.id, USDC_ID);
+  // and back: only the testnet seed remains
+  const testnet = { ...testConfig, usdcTestnetContract: testnetUsdc };
+  await syncRegistry(db, "testnet", { usdcTestnetContract: testnetUsdc, evidence: [] });
+  assert.deepEqual((await db.select().from(assets)).map((a) => a.id), [`stellar:${testnetUsdc}`]);
+  assert.equal(usdcAssetId(testnet), `stellar:${testnetUsdc}`);
+  assert.equal((await registry.usdc(db, mainnet)), undefined); // never falls back to a row found by code
+});

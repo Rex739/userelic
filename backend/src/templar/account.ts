@@ -1,14 +1,10 @@
 import type { Config } from "../config.ts";
-import type { Db } from "../db/client.ts";
-import { AppError, badRequest } from "../errors.ts";
-import { fetchJson, isStellarAccount } from "../http.ts";
+import { AppError } from "../errors.ts";
+import { fetchJson } from "../http.ts";
 import type { FetchLike } from "../http.ts";
 import type { TemplarClient } from "../providers/templar.ts";
 import { buildCreatePayload } from "./sep53.ts";
 import type { UaConfig } from "./sep53.ts";
-
-export interface SigningStep { kind: "sep53_message"; message: string; description: string }
-export interface EnsureResult { accountId: string; exists: boolean; signing?: SigningStep[] }
 
 export const CREATE_DESCRIPTION = "Create your Templar account (signed with your Stellar key; no NEAR wallet or gas needed)";
 
@@ -34,10 +30,7 @@ function parseUaConfig(raw: unknown): UaConfig {
   return c as UaConfig;
 }
 
-/**
- * Universal-account bootstrap for a Stellar key. Until the flow engine lands (Task 11) `ensure` only reports the
- * account and, when it does not exist yet, the one SEP-53 message the wallet must sign to create it.
- */
+/** Universal-account bootstrap for a Stellar key: builds the SEP-53 create message (used by the flow engine). */
 export class AccountService {
   templar: TemplarClient;
   config: Config;
@@ -46,14 +39,6 @@ export class AccountService {
     this.templar = templar;
     this.config = config;
     this.fetch = fetchFn;
-  }
-
-  async ensure(_db: Db, stellarAddress: string): Promise<EnsureResult> {
-    if (!isStellarAccount(stellarAddress)) throw badRequest("invalid_address", "expected a Stellar G... account address");
-    const { accountId, exists } = await this.templar.uaDerive(stellarAddress);
-    if (exists) return { accountId, exists };
-    const { message } = await this.createMessage(stellarAddress);
-    return { accountId, exists, signing: [{ kind: "sep53_message", message, description: CREATE_DESCRIPTION }] };
   }
 
   /**

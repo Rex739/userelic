@@ -76,7 +76,7 @@ export class SwapService {
 
     // The asset received needs a trustline when it is a classic asset.
     const asset = await registry.get(db, row.assetId);
-    const out = row.side === "buy" ? asset : (await registry.list(db)).find((a) => a.code === "USDC");
+    const out = row.side === "buy" ? asset : await registry.usdc(db, this.config);
     let needTrust: Asset | undefined;
     if (out && out.kind === "classic" && out.issuer) {
       const line = account.balances.find((b) => b.assetId === out.id);
@@ -155,7 +155,7 @@ export class SwapService {
     if (input.side !== "buy" && input.side !== "sell") throw badRequest("invalid_side", "side must be buy or sell");
     if (input.address !== undefined) assertAddress(input.address);
     const asset = await registry.get(db, input.assetId);
-    const usdc = (await registry.list(db)).find((a) => a.code === "USDC");
+    const usdc = await registry.usdc(db, this.config);
     if (!usdc) throw badRequest("usdc_unavailable", "no USDC asset in the registry for this network");
     if (usdc.id === asset.id) throw badRequest("invalid_pair", "cannot swap USDC against itself");
 
@@ -167,7 +167,8 @@ export class SwapService {
     const impact = Number(q.priceImpactPct);
     const reasons: string[] = [];
     let level: "low" | "medium" | "high" = "low";
-    if (impact > 3) { level = "high"; reasons.push("price_impact"); }
+    // A non-numeric impact means we cannot bound the price: treat it as the worst case.
+    if (!Number.isFinite(impact) || impact > 3) { level = "high"; reasons.push("price_impact"); }
     else if (impact > 1) { level = "medium"; reasons.push("price_impact"); }
     if (q.amountOut === 0n) reasons.push("thin_liquidity");
 

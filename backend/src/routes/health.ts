@@ -7,7 +7,8 @@ export function healthRoutes(app: FastifyInstance, deps: Deps) {
     network: deps.config.network,
     providers: {
       soroswap: deps.config.soroswapApiKey ? "configured" : "missing_key",
-      templar: deps.config.templarApiKey ? "configured" : "missing_key",
+      // Templar lending is mainnet-only (see createClients); on testnet it is never wired, key or not.
+      templar: deps.config.network !== "mainnet" ? "unsupported_network" : deps.config.templarApiKey ? "configured" : "missing_key",
     },
   }));
 }
