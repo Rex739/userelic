@@ -62,10 +62,23 @@ export async function signAndSubmit(signing: Signing[], io: {
   return out!;
 }
 
+/** The mainnet gate: only the exact answer YES proceeds. A rejected `ask` (closed stdin) propagates as an error. */
+export async function confirmYes(ask: (question: string) => Promise<string>, n: number): Promise<boolean> {
+  return (await ask(`This submits ${n} REAL mainnet transaction(s). type YES to continue: `)) === "YES";
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (!process.stdin.isTTY) throw new Error("stdin is not a terminal: this script prompts for signed XDRs and a confirmation; run it interactively");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const ask = (q: string) => new Promise<string>((res) => rl.question(q, res));
+  let closed = false;
+  let rejectPending: ((e: Error) => void) | undefined;
+  rl.on("close", () => { closed = true; rejectPending?.(new Error("stdin closed before an answer was given; nothing was submitted")); });
+  const ask = (q: string) => new Promise<string>((res, rej) => {
+    if (closed) return rej(new Error("stdin closed before an answer was given; nothing was submitted"));
+    rejectPending = rej;
+    rl.question(q, (a) => { rejectPending = undefined; res(a); });
+  });
   const api = async (method: string, path: string, body?: object) => {
     const r = await fetch(args.server + path, {
       method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined,
@@ -94,8 +107,7 @@ async function main() {
         console.log(`\nSign XDR ${i + 1} of ${n} (${req.description}) on network passphrase "${req.networkPassphrase}":\n\n${req.xdr}\n`);
         return readSigned();
       },
-      confirm: async (n) => network !== "mainnet" ||
-        (await ask(`This submits ${n} REAL mainnet transaction(s). type YES to continue: `)) === "YES",
+      confirm: async (n) => network !== "mainnet" || confirmYes(ask, n),
       submit: (signedXdr) => api("POST", "/v1/swap/submit", { quoteId: quote.quoteId, address: args.address, signedXdr }),
     });
     console.log(`${side} confirmed: ${out.transaction.hash}`);

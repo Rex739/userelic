@@ -48,13 +48,18 @@ const EXTRA_OP_FEE = 100;
 export class SwapService {
   config: Config;
   soroswap: SoroswapClient;
-  stellar: StellarClient;
+  stellar: StellarClient | undefined; // only build/submit need it; quoting does not
   now: () => Date;
-  constructor(config: Config, soroswap: SoroswapClient, stellar: StellarClient, now: () => Date) {
+  constructor(config: Config, soroswap: SoroswapClient, stellar: StellarClient | undefined, now: () => Date) {
     this.config = config;
     this.soroswap = soroswap;
     this.stellar = stellar;
     this.now = now;
+  }
+
+  private requireStellar(): StellarClient {
+    if (!this.stellar) throw new AppError(503, "provider_not_configured", "stellar client is not configured");
+    return this.stellar;
   }
 
   private async getQuote(db: Db, quoteId: string) {
@@ -67,11 +72,12 @@ export class SwapService {
 
   async build(db: Db, input: { quoteId: string; address: string }): Promise<BuildView> {
     assertAddress(input.address);
+    const stellar = this.requireStellar();
     const row = await this.getQuote(db, input.quoteId);
     if (this.now().getTime() > row.expiresAt.getTime())
       throw conflict("quote_expired", "quote has expired; request a new one", { quoteId: row.id });
 
-    const account = await this.stellar.getAccount(input.address);
+    const account = await stellar.getAccount(input.address);
     if (!account.exists) throw badRequest("account_not_found", "account does not exist on this network");
 
     // The asset received needs a trustline when it is a classic asset.
@@ -84,7 +90,7 @@ export class SwapService {
         if (!line.authorized)
           throw conflict("issuer_authorization_required", "the issuer has not authorized this trustline", { assetId: out.id });
       } else {
-        if ((await this.stellar.getIssuerFlags(out.issuer)).authRequired)
+        if ((await stellar.getIssuerFlags(out.issuer)).authRequired)
           throw conflict("issuer_authorization_required", "the issuer must authorize a trustline before it can be added", { assetId: out.id });
         needTrust = new Asset(out.code, out.issuer);
       }
@@ -100,6 +106,10 @@ export class SwapService {
     }
     if (!(swapTx instanceof Transaction))
       throw new AppError(502, "provider_unavailable", "soroswap returned an unexpected response", { provider: "soroswap" });
+    // The provider builds the transaction for whatever account it is told; never hand the user one for another source.
+    if (swapTx.source !== input.address)
+      throw new AppError(502, "provider_unavailable", "soroswap returned a transaction for a different source account",
+        { provider: "soroswap", reason: "source_mismatch" });
 
     const view = (signing: SigningRequest[], steps: BuildView["steps"]): BuildView =>
       ({ quoteId: row.id, signing, steps, expiresAt: row.expiresAt.toISOString() });
@@ -131,15 +141,25 @@ export class SwapService {
     return view([sign(merged, `Add trustline for ${needTrust.code} and swap`)], ["change_trust", "swap"]);
   }
 
+  /** The standalone trustline transaction of a two-signing build is recorded as change_trust; everything else is the swap. */
+  private kindOf(signedXdr: string): "swap" | "change_trust" {
+    try {
+      const tx = TransactionBuilder.fromXDR(signedXdr, PASSPHRASE[this.config.network]);
+      if (tx instanceof Transaction && tx.operations.length === 1 && tx.operations[0]!.type === "changeTrust") return "change_trust";
+    } catch { /* submitSigned rejects a malformed envelope with the proper error */ }
+    return "swap";
+  }
+
   async submit(db: Db, input: { quoteId: string; address: string; signedXdr: string }): Promise<SubmitView> {
     assertAddress(input.address);
+    const stellar = this.requireStellar();
     const row = await this.getQuote(db, input.quoteId);
-    const transaction = await this.stellar.submitSigned(db, {
-      xdr: input.signedXdr, address: input.address, kind: "swap", quoteId: row.id,
+    const transaction = await stellar.submitSigned(db, {
+      xdr: input.signedXdr, address: input.address, kind: this.kindOf(input.signedXdr), quoteId: row.id,
     });
     if (transaction.status !== "succeeded") return { transaction };
     try {
-      const acct = await this.stellar.getAccount(input.address);
+      const acct = await stellar.getAccount(input.address);
       return {
         transaction,
         balances: acct.balances.map((b) => ({ assetId: b.assetId, code: b.code, balance: b.balance.toString(), decimals: b.decimals })),

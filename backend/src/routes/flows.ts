@@ -2,6 +2,7 @@ import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { Deps, RouteHook } from "../app.ts";
 import { assertLendingNetwork } from "./lending.ts";
+import { FlowResponse, responses } from "../schemas.ts";
 import { FlowEngine } from "../flows/engine.ts";
 
 const Params = Type.Object({ id: Type.String() });
@@ -19,18 +20,18 @@ export const FLOW_REFRESH_RATE_LIMIT_PER_MIN = 5;
 export function flowRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteHook) {
   // Reading a flow runs backend work that is due, without queueing behind a request that holds the flow (falls back
   // to the stored view) and without rebuilding an expired signing payload (shown with `expired: true`).
-  app.get("/v1/flows/:id", { schema: { params: Params } }, async (req) =>
+  app.get("/v1/flows/:id", { schema: { params: Params, response: responses(FlowResponse) } }, async (req) =>
     flowEngine(deps).advance(deps.db, (req.params as { id: string }).id, { wait: false, refresh: false }));
 
   // Explicitly rebuild an expired message or transaction to sign (new block reference + proof-of-work).
   app.post("/v1/flows/:id/refresh", {
-    schema: { params: Params }, config: { rateLimit: false }, onRequest: powLimit,
+    schema: { params: Params, response: responses(FlowResponse) }, config: { rateLimit: false }, onRequest: powLimit,
   }, async (req) => {
     assertLendingNetwork(deps.config);
     return flowEngine(deps).advance(deps.db, (req.params as { id: string }).id);
   });
 
-  app.post("/v1/flows/:id/sign", { schema: { params: Params, body: SignBody } }, async (req) => {
+  app.post("/v1/flows/:id/sign", { schema: { params: Params, body: SignBody, response: responses(FlowResponse) } }, async (req) => {
     assertLendingNetwork(deps.config);
     return flowEngine(deps).sign(deps.db, (req.params as { id: string }).id, req.body as { signedXdr?: string; signature?: string });
   });

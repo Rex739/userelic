@@ -29,20 +29,23 @@ interface Opts {
   issuer?: object;
   now?: () => Date;
   rpc?: () => object;
+  quote?: { assetId: string; side: "buy" | "sell"; amount: string; fixture: string };
+  stellar?: false; // no Stellar client wired
 }
 async function setup(o: Opts = {}) {
   const account = o.account ?? { ...fx("horizon/account"), id: ADDR };
   const ff = fakeFetch({
-    "POST https://api.soroswap.finance/quote": () => fx("soroswap/quote-sell"),
+    "POST https://api.soroswap.finance/quote": () => fx(`soroswap/${o.quote?.fixture ?? "quote-sell"}`),
     "POST https://api.soroswap.finance/quote/build": () => ({ xdr: (o.swap ?? sorobanSwap)().toXDR() }),
     [`GET ${HZ}/accounts/${ADDR}`]: () => account as any,
+    [`GET ${HZ}/accounts/GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC`]: () => ({ id: "x", flags: { auth_required: false } }),
     [`GET ${HZ}/accounts/${USDC_ISSUER}`]: () => o.issuer ?? { id: USDC_ISSUER, flags: { auth_required: false } },
     "POST https://soroban-testnet.stellar.org/": o.rpc ?? (() => ({})),
   });
   const db = await testDb();
   const app = await testApp({ config: mainnet, fetch: ff, db, now: () => o.now?.() ?? NOW,
-    clients: { stellar: new StellarClient(mainnet, ff, { pollIntervalMs: 0, pollCapMs: 50 }), soroswap: new SoroswapClient(mainnet, ff) } });
-  const q = (await app.inject({ method: "POST", url: "/v1/swap/quote", payload: { assetId: JAAA, side: "sell", amount: "1000000000000000000" } })).json();
+    clients: { ...(o.stellar === false ? {} : { stellar: new StellarClient(mainnet, ff, { pollIntervalMs: 0, pollCapMs: 50 }) }), soroswap: new SoroswapClient(mainnet, ff) } });
+  const q = (await app.inject({ method: "POST", url: "/v1/swap/quote", payload: o.quote ?? { assetId: JAAA, side: "sell", amount: "1000000000000000000" } })).json();
   return { app, ff, db, quoteId: q.quoteId as string };
 }
 const build = (app: any, payload: object) => app.inject({ method: "POST", url: "/v1/swap/build", payload });
@@ -170,4 +173,68 @@ test("submit passes a still-submitted transaction through without balances", asy
   assert.equal(res.statusCode, 200);
   assert.equal(res.json().transaction.status, "submitted");
   assert.equal(res.json().balances, undefined);
+});
+
+const USTRY_ISSUER = "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC";
+const USTRY = { assetId: `stellar:${new Asset("USTRY", USTRY_ISSUER).contractId(Networks.PUBLIC)}`, side: "buy" as const, amount: "10000000", fixture: "quote-buy-1usdc" };
+const ustryLine = { asset_type: "credit_alphanum12", asset_code: "USTRY", asset_issuer: USTRY_ISSUER, balance: "0.0000000", is_authorized: true };
+const withLines = (...lines: object[]) => ({ id: ADDR, sequence: "1", subentry_count: lines.length, balances: [...lines, { asset_type: "native", balance: "10.0000000" }] });
+
+test("buy of a classic asset without a trustline adds the changeTrust for that asset (Soroban swap: two signings)", async () => {
+  const s = await setup({ quote: USTRY, account: withLines() });
+  const res = await build(s.app, { quoteId: s.quoteId, address: ADDR });
+  assert.equal(res.statusCode, 200, res.body);
+  const b = res.json();
+  assert.deepEqual(b.steps, ["change_trust", "swap"]);
+  const trust = TransactionBuilder.fromXDR(b.signing[0].xdr, Networks.PUBLIC) as any;
+  assert.equal(trust.operations[0].line.code, "USTRY");
+  assert.equal(trust.operations[0].line.issuer, USTRY_ISSUER);
+});
+
+test("buy of a classic asset with an authorized trustline returns the swap alone", async () => {
+  const s = await setup({ quote: USTRY, account: withLines(ustryLine) });
+  const b = (await build(s.app, { quoteId: s.quoteId, address: ADDR })).json();
+  assert.deepEqual(b.steps, ["swap"]);
+  assert.equal(b.signing.length, 1);
+});
+
+test("a swap transaction for a different source account is 502 provider_unavailable (source_mismatch)", async () => {
+  const other = Keypair.random().publicKey();
+  const s = await setup({ account: withLines({ ...ustryLine, asset_code: "USDC", asset_issuer: USDC_ISSUER, asset_type: "credit_alphanum4" }),
+    swap: () => new TransactionBuilder(new Account(other, "100"), { fee: "5000", networkPassphrase: Networks.PUBLIC })
+      .addOperation(new Contract(JAAA.slice(8)).call("swap")).setTimeout(300).build() });
+  const res = await build(s.app, { quoteId: s.quoteId, address: ADDR });
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.json().error.code, "provider_unavailable");
+  assert.equal(res.json().error.details.reason, "source_mismatch");
+});
+
+test("quoting works without a Stellar client; build and submit need it (503)", async () => {
+  const s = await setup({ stellar: false });
+  assert.ok(s.quoteId, "quote succeeded without a Stellar client");
+  const b = await build(s.app, { quoteId: s.quoteId, address: ADDR });
+  assert.equal(b.statusCode, 503);
+  assert.equal(b.json().error.code, "provider_not_configured");
+  const r = await s.app.inject({ method: "POST", url: "/v1/swap/submit", payload: { quoteId: s.quoteId, address: ADDR, signedXdr: "AAAA" } });
+  assert.equal(r.statusCode, 503);
+});
+
+test("the standalone trustline transaction of a two-signing build is recorded as kind change_trust", async () => {
+  const s = await setup({ rpc: () => ({ jsonrpc: "2.0", id: 1, result: SUCCESS }) });
+  const b = (await build(s.app, { quoteId: s.quoteId, address: ADDR })).json();
+  const trust = TransactionBuilder.fromXDR(b.signing[0].xdr, Networks.PUBLIC);
+  trust.sign(kp);
+  const r = await s.app.inject({ method: "POST", url: "/v1/swap/submit", payload: { quoteId: s.quoteId, address: ADDR, signedXdr: trust.toXDR() } });
+  assert.equal(r.statusCode, 200, r.body);
+  const [row] = await s.db.select().from(transactions).where(eq(transactions.id, r.json().transaction.id));
+  assert.equal(row.kind, "change_trust");
+});
+
+test("submit with an invalid address is 400 invalid_address and calls no provider", async () => {
+  const s = await setup();
+  const before = s.ff.calls.length;
+  const r = await s.app.inject({ method: "POST", url: "/v1/swap/submit", payload: { quoteId: s.quoteId, address: "nope", signedXdr: "AAAA" } });
+  assert.equal(r.statusCode, 400);
+  assert.equal(r.json().error.code, "invalid_address");
+  assert.equal(s.ff.calls.length, before);
 });

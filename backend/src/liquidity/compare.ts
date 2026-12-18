@@ -84,22 +84,26 @@ export class LiquidityService {
   async compare(db: Db, input: { assetId: string; amount: string }): Promise<CompareView> {
     const amount = parseAmount(input.amount);
     const asset = await registry.get(db, input.assetId);
-    
     const valuation = await new ValuationService(this.prices, this.now, usdcAssetId(this.config), (e) => this.log("valuation failed", e))
       .value([{ assetId: asset.id, amount, decimals: asset.decimals }]);
     const item = valuation.items[0];
     const nav = item && item.valuationStatus === "ok" && item.value !== null ? BigInt(item.value) : null;
 
+    const sellState = asset.capabilities.sell?.state ?? "unverified";
+    const borrowState = asset.capabilities.borrow_templar?.state ?? "unverified";
+    // A disabled route is never offered, and its provider is not called.
+    const DISABLED = Symbol("disabled");
     const [sellR, borrowR] = await Promise.allSettled([
-      this.swap.quote(db, { assetId: asset.id, side: "sell", amount: input.amount }),
-      this.borrow ? this.borrow.borrowOptions(asset.id, amount) : Promise.resolve(undefined),
+      sellState === "disabled" ? Promise.resolve(DISABLED) : this.swap.quote(db, { assetId: asset.id, side: "sell", amount: input.amount }),
+      borrowState === "disabled" ? Promise.resolve(DISABLED) : this.borrow ? this.borrow.borrowOptions(asset.id, amount) : Promise.resolve(undefined),
     ]);
 
     const routes: RouteOption[] = [];
 
-    const sellState = asset.capabilities.sell?.state ?? "unverified";
-    if (sellR.status === "fulfilled") {
-      const q = sellR.value;
+    if (sellR.status === "fulfilled" && sellR.value === DISABLED) {
+      routes.push(this.unavailable("sell", "soroswap", "route_disabled", "instant", "medium", sellState));
+    } else if (sellR.status === "fulfilled") {
+      const q = sellR.value as Awaited<ReturnType<SwapService["quote"]>>;
       const out = BigInt(q.amountOut);
       routes.push({
         kind: "sell", provider: "soroswap", available: true, usdcOut: out.toString(),
@@ -112,19 +116,20 @@ export class LiquidityService {
       routes.push(this.unavailable("sell", "soroswap", reasonOf(sellR.reason), "instant", "medium", sellState));
     }
 
-    const borrowState = asset.capabilities.borrow_templar?.state ?? "unverified";
-    if (borrowR.status === "rejected") {
+    if (borrowR.status === "fulfilled" && borrowR.value === DISABLED) {
+      routes.push(this.unavailable("borrow", "templar", "route_disabled", "minutes", "medium", borrowState));
+    } else if (borrowR.status === "rejected") {
       this.log("borrow options failed", borrowR.reason);
       routes.push(this.unavailable("borrow", "templar", reasonOf(borrowR.reason), "minutes", "medium", borrowState));
     } else if (borrowR.value === undefined) {
       routes.push(this.unavailable("borrow", "templar", "not_configured", "minutes", "medium", borrowState));
     } else if (nav === null) {
       routes.push(this.unavailable("borrow", "templar", "nav_unavailable", "minutes", "medium", borrowState));
-    } else if (borrowR.value.length === 0) {
+    } else if ((borrowR.value as BorrowOption[]).length === 0) {
       routes.push(this.unavailable("borrow", "templar", "no_market", "minutes", "medium", borrowState));
     } else {
       const policyCap = (nav * LTV_NUM) / LTV_DEN;
-      for (const o of borrowR.value) {
+      for (const o of borrowR.value as BorrowOption[]) {
         let out = policyCap;
         if (o.maxBorrow < out) out = o.maxBorrow;
         if (o.availableLiquidity < out) out = o.availableLiquidity;

@@ -676,6 +676,7 @@ test("an expired Stellar transaction: GET marks it expired, refresh rebuilds it,
   const res = await w.post(`/v1/flows/${v.id}/sign`, { signedXdr: oldSigned });
   assert.equal(res.statusCode, 409, res.body);
   assert.equal(res.json().error.code, "signature_expired");
+  assert.match(res.json().error.message, /POST \/v1\/flows\/:id\/refresh/);
   const ok = await w.post(`/v1/flows/${v.id}/sign`, { signedXdr: w.signXdr(r.steps[0].signing.xdr) });
   assert.equal(ok.json().steps[0].status, "succeeded");
 });

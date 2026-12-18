@@ -16,7 +16,7 @@ pnpm typecheck
 pnpm test                     # all test files; no network needed (PGlite + fake fetch)
 ```
 
-The OpenAPI document is served at `GET /v1/openapi.json`.
+The OpenAPI document is served at `GET /v1/openapi.json`. Every route documents its `200` response and the shared error body (`4XX`/`5XX`: `{ error: { code, message, details? } }`) so a typed client can be generated from it; response objects are open (extra fields such as provider `details` are never stripped).
 
 ## Environment variables
 
@@ -57,11 +57,18 @@ budget of 5 per minute per IP across all of them (e.g. 3 account calls + 2 depos
 `502 provider_unavailable` with `details.status: 429`; a provider refusing our API key (401/403) is also a
 `502 provider_unavailable` (with `details.status`), since it is a server misconfiguration.
 
+## Health
+
+`GET /v1/health` always returns 200: it reports, it does not fail. Each configured provider gets a cheap probe (an HTTP
+request with a 2 s timeout, run in parallel; any answer below 500 counts as reachable). Results are cached for 30 s, so
+the endpoint cannot be used to amplify load on providers. `reachable` is `null` when the provider is not configured
+(Soroswap without a key; Templar and the NEAR RPC unless mainnet with a Templar key) and it is not probed.
+
 ## Endpoints
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/health` | liveness, network, which providers are configured (`templar: "unsupported_network"` on testnet) |
+| `GET /v1/health` | liveness, network, and per provider (`horizon`, `sorobanRpc`, `soroswap`, `templar`, `nearRpc`) `{ configured, reachable, checkedAt?, error? }`; see [Health](#health) |
 | `GET /v1/assets` | registry with per-route state (`live`, `unverified`, `disabled`) |
 | `GET /v1/portfolio/:address` | balances, positions, valuation, open flows (see [Portfolio](#portfolio)) |
 | `GET /v1/transactions/:address?limit&cursor` | activity with hashes and status |

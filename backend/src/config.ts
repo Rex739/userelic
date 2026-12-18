@@ -40,7 +40,7 @@ function parseBlendPools(raw: string | undefined): string[] {
   const ids = (raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   for (const id of ids)
     if (!StrKey.isValidContract(id)) throw new ConfigError(`BLEND_POOLS entry is not a contract address: ${id}`);
-  return ids;
+  return [...new Set(ids)];
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {

@@ -6,7 +6,9 @@ import type { BorrowOption, BorrowQuoteSource, RouteOption } from "../src/liquid
 import { StellarClient } from "../src/stellar/client.ts";
 import { SoroswapClient } from "../src/providers/soroswap.ts";
 import type { PriceSource } from "../src/valuation/service.ts";
-import { fakeFetch, testApp, testConfig } from "./helpers.ts";
+import { fakeFetch, testApp, testConfig, testDb } from "./helpers.ts";
+import { assets } from "../src/db/schema.ts";
+import { eq } from "drizzle-orm";
 import type { Config } from "../src/config.ts";
 
 const JAAA = "stellar:CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL";
@@ -145,4 +147,36 @@ test("borrow source with no market for the asset: one unavailable borrow route, 
   assert.equal(bo.length, 1);
   assert.equal(bo[0].available, false);
   assert.equal(bo[0].unavailableReason, "no_market");
+});
+
+test("a disabled sell capability is route_disabled and Soroswap is not called", async () => {
+  const db = await testDb();
+  const ff = fakeFetch({ [QUOTE_KEY]: () => fx("quote-sell") });
+  const app = await testApp({ config: mainnet, fetch: ff, db, now: () => NOW,
+    clients: { stellar: new StellarClient(mainnet, ff), soroswap: new SoroswapClient(mainnet, ff), prices: prices("1"), borrow: borrowSrc({}) } });
+  const [a] = await db.select().from(assets).where(eq(assets.id, JAAA));
+  await db.update(assets).set({ capabilities: { ...a.capabilities, sell: { state: "disabled", evidence: [] } } }).where(eq(assets.id, JAAA));
+  const b = (await post(app, { assetId: JAAA, amount: ONE.toString() })).json();
+  const sell = b.routes.find((x: any) => x.kind === "sell");
+  assert.equal(sell.available, false);
+  assert.equal(sell.unavailableReason, "route_disabled");
+  assert.equal(sell.state, "disabled");
+  assert.equal(ff.calls.length, 0);
+  assert.equal(b.routes.find((x: any) => x.kind === "borrow").available, true);
+});
+
+test("a disabled borrow_templar capability is route_disabled and the borrow source is not called", async () => {
+  let called = 0;
+  const borrow: BorrowQuoteSource = { async borrowOptions() { called++; return []; } };
+  const db = await testDb();
+  const ff = fakeFetch({ [QUOTE_KEY]: () => fx("quote-sell") });
+  const app = await testApp({ config: mainnet, fetch: ff, db, now: () => NOW,
+    clients: { stellar: new StellarClient(mainnet, ff), soroswap: new SoroswapClient(mainnet, ff), prices: prices("1"), borrow } });
+  const [a] = await db.select().from(assets).where(eq(assets.id, JAAA));
+  await db.update(assets).set({ capabilities: { ...a.capabilities, borrow_templar: { state: "disabled", evidence: [] } } }).where(eq(assets.id, JAAA));
+  const b = (await post(app, { assetId: JAAA, amount: ONE.toString() })).json();
+  const bo = b.routes.find((x: any) => x.kind === "borrow");
+  assert.equal(bo.available, false);
+  assert.equal(bo.unavailableReason, "route_disabled");
+  assert.equal(called, 0);
 });

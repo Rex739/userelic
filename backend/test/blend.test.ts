@@ -131,5 +131,6 @@ test("loadConfig parses BLEND_POOLS and rejects non-contract ids", () => {
   assert.deepEqual(loadConfig(env).blendPools, []);
   assert.deepEqual(loadConfig({ ...env, BLEND_POOLS: "" }).blendPools, []);
   assert.deepEqual(loadConfig({ ...env, BLEND_POOLS: ` ${pool.pool} , ${USDC} ` }).blendPools, [pool.pool, USDC]);
+  assert.deepEqual(loadConfig({ ...env, BLEND_POOLS: `${pool.pool},${USDC},${pool.pool}` }).blendPools, [pool.pool, USDC]); // de-duplicated
   assert.throws(() => loadConfig({ ...env, BLEND_POOLS: "GABC" }), /BLEND_POOLS/);
 });

@@ -276,3 +276,16 @@ test("on testnet the portfolio reports lending positions as unsupported_network"
   assert.deepEqual(b.lendingPositions, []);
   assert.equal(b.positionsStatus, "unsupported_network");
 });
+
+test("positionsError.code passes through only AppError codes; any other error is provider_unavailable", async () => {
+  const weird: PositionsSource = { positions: async () => { throw Object.assign(new Error("boom"), { code: "ECONNRESET" }); } };
+  const a = await app(fakeStellar(), { positions: weird });
+  const b = (await a.inject({ url: `/v1/portfolio/${ADDR}` })).json();
+  assert.equal(b.positionsStatus, "unavailable");
+  assert.equal(b.positionsError.code, "provider_unavailable");
+  assert.equal(b.positionsError.message, "lending positions are unavailable");
+  const { AppError } = await import("../src/errors.ts");
+  const typed: PositionsSource = { positions: async () => { throw new AppError(502, "provider_rejected", "templar said no"); } };
+  const c = (await (await app(fakeStellar(), { positions: typed })).inject({ url: `/v1/portfolio/${ADDR}` })).json();
+  assert.equal(c.positionsError.code, "provider_rejected");
+});

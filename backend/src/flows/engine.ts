@@ -296,7 +296,7 @@ export class FlowEngine {
         const hash = hashBytes.toString("hex");
         const previous = Array.isArray(input.previousTxHashes) ? (input.previousTxHashes as string[]) : [];
         if (expired || previous.includes(hash))
-          throw conflict("signature_expired", "this transaction has expired and was replaced; fetch the flow for the new one");
+          throw conflict("signature_expired", "this transaction has expired and was replaced; refresh the flow with POST /v1/flows/:id/refresh for a new one");
         if (hash !== input.txHash) throw badRequest("signed_xdr_mismatch", "the signed transaction is not the one this step asked for");
         // The hash does not cover signatures: require the source account's signature before committing anything.
         const source = Keypair.fromPublicKey(flow.address);

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.ts";
+import { AssetsResponse, responses } from "../schemas.ts";
 import { registry } from "../registry/service.ts";
 import type { Asset } from "../registry/service.ts";
 
@@ -9,5 +10,5 @@ export const assetView = (a: Asset) => ({
 });
 
 export function assetRoutes(app: FastifyInstance, deps: Deps) {
-  app.get("/v1/assets", async () => ({ assets: (await registry.list(deps.db)).map(assetView) }));
+  app.get("/v1/assets", { schema: { response: responses(AssetsResponse) } }, async () => ({ assets: (await registry.list(deps.db)).map(assetView) }));
 }

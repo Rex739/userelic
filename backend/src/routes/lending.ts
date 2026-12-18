@@ -7,6 +7,7 @@ import { AppError, badRequest } from "../errors.ts";
 import { isStellarAccount } from "../http.ts";
 import type { BlendMarketView } from "../providers/blend.ts";
 import { toMarketView } from "../providers/templar.ts";
+import { AccountResponse, FlowResponse, MarketsResponse, responses } from "../schemas.ts";
 import { registry } from "../registry/service.ts";
 import { LendingFlows, parseLendingBody } from "../flows/lending.ts";
 import type { LendingBody } from "../flows/lending.ts";
@@ -34,7 +35,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
   // Proof-of-work routes: one shared 5/min per-IP budget (powLimit) instead of the global defaults.
   const pow = { config: { rateLimit: false as const }, onRequest: powLimit };
 
-  app.get("/v1/lending/markets", async (req) => {
+  app.get("/v1/lending/markets", { schema: { response: responses(MarketsResponse) } }, async (req) => {
     assertLendingNetwork(deps.config);
     const templar = deps.clients.templar;
     const blend = deps.clients.blend;
@@ -79,7 +80,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
   // Universal account for a Stellar key: exists, or an `account` flow whose one step is the SEP-53 create message.
   // Rate-limited: a missing account costs ~2^17 server-side hashes of proof-of-work.
   app.post("/v1/lending/account", {
-    schema: { body: AccountBody }, ...pow,
+    schema: { body: AccountBody, response: responses(AccountResponse) }, ...pow,
   }, async (req) => {
     assertLendingNetwork(deps.config);
     const { address } = req.body as { address: string };
@@ -96,7 +97,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
   for (const type of ["deposit", "borrow", "repay", "withdraw"] as const) {
     // Rate-limited like /account: starting a flow for an address without a universal account mines a proof-of-work.
     app.post(`/v1/lending/${type}`, {
-      schema: { body: LendingBodySchema }, ...pow,
+      schema: { body: LendingBodySchema, response: responses(FlowResponse) }, ...pow,
     }, async (req) => {
       assertLendingNetwork(deps.config);
       const input = parseLendingBody(type, req.body as LendingBody);

@@ -5,9 +5,9 @@ import { testApp, testConfig, fakeFetch } from "./helpers.ts";
 import { loadConfig } from "../src/config.ts";
 import { fetchJson } from "../src/http.ts";
 import { AppError } from "../src/errors.ts";
-import { parseArgs, appendEvidence } from "../scripts/roundtrip.ts";
+import { parseArgs, appendEvidence, confirmYes } from "../scripts/roundtrip.ts";
 import { loadEvidence } from "../src/registry/evidence.ts";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -103,8 +103,12 @@ test("roundtrip: evidence append matches the registry format and preserves exist
   const file = join(dir, "routes.json");
   writeFileSync(file, "[]\n");
   appendEvidence(file, { assetId: "stellar:C1", network: "mainnet", hashes: ["aa", "bb"], at: "2026-01-01T00:00:00.000Z" });
-  const list = loadEvidence(file);
-  assert.deepEqual(list.map((e) => [e.assetId, e.route, e.hashes]), [["stellar:C1", "buy", ["aa", "bb"]], ["stellar:C1", "sell", ["aa", "bb"]]]);
+  try {
+    const list = loadEvidence(file);
+    assert.deepEqual(list.map((e) => [e.assetId, e.route, e.hashes]), [["stellar:C1", "buy", ["aa", "bb"]], ["stellar:C1", "sell", ["aa", "bb"]]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("DB_POOL_MAX: default 20, configurable, validated", () => {
@@ -138,4 +142,26 @@ test("roundtrip: every signing of a build is signed, confirmed once, then submit
   await assert.rejects(signAndSubmit(signing, {
     sign: async (r) => r.xdr, confirm: async () => false, submit: async () => { throw new Error("must not submit"); },
   }), /aborted/);
+});
+
+test("every route in openapi.json documents a 200 response schema and the shared error body", async () => {
+  const app = await testApp();
+  const doc = (await app.inject({ method: "GET", url: "/v1/openapi.json" })).json();
+  let n = 0;
+  for (const [path, item] of Object.entries<any>(doc.paths))
+    for (const [method, op] of Object.entries<any>(item)) {
+      n++;
+      const ok = op.responses?.["200"]?.content?.["application/json"]?.schema;
+      assert.ok(ok && (ok.type === "object" || ok.properties), `${method} ${path} has a 200 schema`);
+      const err = op.responses?.["4XX"]?.content?.["application/json"]?.schema;
+      assert.ok(err?.properties?.error?.properties?.code, `${method} ${path} documents the error body`);
+    }
+  assert.ok(n >= 15, `checked ${n} operations`);
+  await app.close();
+});
+
+test("roundtrip: the mainnet gate proceeds only on exactly YES and fails on closed stdin", async () => {
+  assert.equal(await confirmYes(async () => "YES", 2), true);
+  for (const a of ["yes", "y", "", "YES ", "no"]) assert.equal(await confirmYes(async () => a, 1), false, JSON.stringify(a));
+  await assert.rejects(confirmYes(async () => { throw new Error("stdin closed before an answer was given; nothing was submitted"); }, 1), /stdin closed/);
 });

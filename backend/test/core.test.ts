@@ -36,13 +36,65 @@ test("assertAddress rejects muxed and secret keys", () => {
   assert.throws(() => assertAddress("M" + "A".repeat(68)), (e: AppError) => e.code === "invalid_address");
   assert.throws(() => assertAddress(Keypair.random().secret()), (e: AppError) => e.code === "invalid_address");
 });
-test("GET /v1/health", async () => {
-  const app = await testApp();
+const HZ = testConfig.horizonUrl, RPC = testConfig.rpcUrl;
+const upRoutes = (extra: Record<string, () => Response | object> = {}) => ({
+  [`GET ${HZ}/`]: () => ({}), [`POST ${RPC}/`]: () => ({ jsonrpc: "2.0", id: 1, result: { status: "healthy" } }), ...extra,
+});
+test("GET /v1/health reports per-provider configuration and reachability", async () => {
+  const ff = fakeFetch(upRoutes());
+  const app = await testApp({ fetch: ff });
   const r = await app.inject("/v1/health");
   assert.equal(r.statusCode, 200);
-  assert.deepEqual(r.json().providers, { soroswap: "missing_key", templar: "unsupported_network" }); // testnet
-  const m = await testApp({ config: { ...testConfig, network: "mainnet" } });
-  assert.deepEqual((await m.inject("/v1/health")).json().providers, { soroswap: "missing_key", templar: "missing_key" });
+  const b = r.json();
+  assert.equal(b.ok, true);
+  assert.equal(b.network, "testnet");
+  assert.equal(b.providers.horizon.configured, true);
+  assert.equal(b.providers.horizon.reachable, true);
+  assert.ok(Date.parse(b.providers.horizon.checkedAt));
+  assert.equal(b.providers.sorobanRpc.reachable, true);
+  // not configured: no key / testnet; never probed
+  assert.deepEqual(b.providers.soroswap, { configured: false, reachable: null });
+  assert.deepEqual(b.providers.templar, { configured: false, reachable: null });
+  assert.deepEqual(b.providers.nearRpc, { configured: false, reachable: null });
+  assert.equal(ff.calls.length, 2);
+});
+test("GET /v1/health stays 200 and reports a provider that is down", async () => {
+  const cfg = { ...testConfig, soroswapApiKey: "k" };
+  const ff = fakeFetch(upRoutes({
+    [`GET ${HZ}/`]: () => new Response("no", { status: 503 }),
+    "GET https://api.soroswap.finance/": () => { throw new TypeError("fetch failed"); },
+  }));
+  const r = await (await testApp({ config: cfg, fetch: ff })).inject("/v1/health");
+  assert.equal(r.statusCode, 200);
+  const p = r.json().providers;
+  assert.deepEqual([p.horizon.configured, p.horizon.reachable, p.horizon.error], [true, false, "http_503"]);
+  assert.deepEqual([p.soroswap.configured, p.soroswap.reachable, p.soroswap.error], [true, false, "unreachable"]);
+  assert.equal(p.sorobanRpc.reachable, true);
+});
+test("GET /v1/health: a probe is cut off after 2 s (timeout), and mainnet+key probes Templar and NEAR", async () => {
+  const cfg = { ...testConfig, network: "mainnet" as const, templarApiKey: "t", soroswapApiKey: "s" };
+  const hang = (req: Request) => new Promise<Response>((_res, rej) => req.signal.addEventListener("abort", () => rej(Object.assign(new Error("t"), { name: "TimeoutError" }))));
+  const base = fakeFetch({
+    [`GET ${cfg.horizonUrl}/`]: () => ({}), [`POST ${cfg.rpcUrl}/`]: () => ({}),
+    "GET https://api.soroswap.finance/": () => ({}), "GET https://api.templarfi.org/v1": () => ({}),
+    "POST https://rpc.mainnet.near.org/": () => ({}),
+  });
+  const ff = ((i: any, init: any) => String(i).startsWith("https://rpc.mainnet.near.org")
+    ? hang(new Request(i, init)) : base(i, init)) as typeof fetch;
+  const app = await testApp({ config: cfg, fetch: ff });
+  const t0 = Date.now();
+  const p = (await app.inject("/v1/health")).json().providers;
+  assert.ok(Date.now() - t0 < 4000);
+  assert.deepEqual([p.templar.reachable, p.nearRpc.reachable, p.nearRpc.error], [true, false, "timeout"]);
+});
+test("GET /v1/health caches the probe results for 30 s", async () => {
+  const ff = fakeFetch(upRoutes());
+  const app = await testApp({ fetch: ff });
+  const a = (await app.inject("/v1/health")).json();
+  const n = ff.calls.length;
+  const b = (await app.inject("/v1/health")).json();
+  assert.equal(ff.calls.length, n);
+  assert.deepEqual(a, b);
 });
 test("fakeFetch unmatched requests are recorded and not mapped to 502", async () => {
   const f = fakeFetch({ "GET https://p/ok": () => ({ ok: true }) });

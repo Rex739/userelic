@@ -115,12 +115,11 @@ export class PortfolioService {
       return { lendingPositions: await source.positions(address), positionsStatus: "ok" };
     } catch (err) {
       this.d.log?.("lending positions failed", err);
-      const e = err as { code?: unknown; message?: unknown };
       return {
         lendingPositions: null, positionsStatus: "unavailable",
         positionsError: {
-          code: typeof e?.code === "string" ? e.code : "provider_unavailable",
-          message: e instanceof AppError ? e.message : "lending positions are unavailable",
+          code: err instanceof AppError ? err.code : "provider_unavailable",
+          message: err instanceof AppError ? err.message : "lending positions are unavailable",
         },
       };
     }
