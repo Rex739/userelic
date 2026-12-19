@@ -53,6 +53,7 @@ export const testConfig: Config = {
   nearRpcUrl: "https://rpc.mainnet.near.org",
   blendPools: [],
   trustProxy: false,
+  corsOrigins: ["*"],
   dbPoolMax: 20,
   usdcTestnetContract: TEST_USDC_CONTRACT,
 };

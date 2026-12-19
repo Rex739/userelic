@@ -183,13 +183,14 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
   private call(method: "GET" | "POST", path: string, o: {
     query?: Record<string, string | string[]>; body?: unknown; headers?: Record<string, string>; onStatus?: (s: number) => void; timeoutMs?: number;
     raw?: boolean;
+    public?: boolean; // readable without an API key
   } = {}): Promise<unknown> {
     const key = this.config.templarApiKey;
-    if (!key) throw new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: PROVIDER });
+    if (!key && !o.public) throw new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: PROVIDER });
     const url = new URL(`${this.config.templarBaseUrl}${path}`);
     for (const [k, v] of Object.entries(o.query ?? {}))
       for (const item of Array.isArray(v) ? v : [v]) url.searchParams.append(k, item);
-    const headers: Record<string, string> = { "x-api-key": key, ...o.headers };
+    const headers: Record<string, string> = { ...(key ? { "x-api-key": key } : {}), ...o.headers };
     const init: RequestInit = { method, headers };
     if (o.body !== undefined) {
       headers["content-type"] = "application/json";
@@ -243,7 +244,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
     const rows = assetIds.map(byRegistry).filter((r): r is AssetRow => r !== undefined);
     const out = new Map<string, PriceQuote>();
     if (!rows.length) return out;
-    const r = asObj(await this.get("/prices", { assetIds: rows.map((x) => x.templarId) }), "prices");
+    const r = asObj(await this.call("GET", "/prices", { query: { assetIds: rows.map((x) => x.templarId) }, public: true }), "prices");
     if (!Array.isArray(r.data)) throw unexpected("data");
     for (const p of r.data) {
       const row = typeof p?.assetId === "string" ? byTemplar(p.assetId) : undefined;

@@ -29,7 +29,7 @@ const reserveVal = (r: R) => xdr.ScVal.scvMap([
 ]);
 
 /** Fake Soroban RPC (async so it can read the request body): decodes the simulated call and answers from the fixture. */
-function rpcFetch(reserves: R[], calls: string[] = [], fail = false): typeof fetch {
+function rpcFetch(reserves: R[], calls: string[] = [], fail = false, status = 1): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     if (fail) return new Response("boom", { status: 500 });
@@ -40,6 +40,7 @@ function rpcFetch(reserves: R[], calls: string[] = [], fail = false): typeof fet
     calls.push(`${Address.fromScAddress(ic.contractAddress).toString()}:${method}`);
     const out = method === "get_reserve_list"
       ? xdr.ScVal.scvVec(reserves.map((r) => Address.fromString(r.asset).toScVal()))
+      : method === "get_config" ? xdr.ScVal.scvMap([entry("status", u32(status))])
       : reserveVal(reserves.find((r) => r.asset === Address.fromScVal(ic.args[0]).toString())!);
     return Response.json({ jsonrpc: "2.0", id: 1, result: { results: [{ xdr: out.toXDR("base64") }] } });
   }) as typeof fetch;
@@ -67,6 +68,14 @@ test("an RWA reserve with c_factor 0.5 and borrowable USDC yields one unverified
   }]);
   assert.equal(calls[0], `${pool.pool}:get_reserve_list`);
   assert.ok(calls.every((c) => c.startsWith(pool.pool + ":")));
+});
+
+test("a pool that rejects borrows is listed as disabled with the reason", async () => {
+  for (const [status, reason] of [[0, undefined], [1, undefined], [2, "pool_on_ice"], [3, "pool_on_ice"], [4, "pool_frozen"], [5, "pool_frozen"], [6, "pool_in_setup"]] as const) {
+    const [m] = await (await discovery(rpcFetch(withJaaa(), [], false, status))).markets([pool.pool]);
+    assert.equal(m!.state, reason ? "disabled" : "unverified", `status ${status}`);
+    assert.equal(m!.unavailableReason, reason);
+  }
 });
 
 test("no entry when the RWA has c_factor 0, is disabled, or USDC is not borrowable", async () => {

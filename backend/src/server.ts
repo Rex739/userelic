@@ -1,6 +1,7 @@
 import { loadConfig } from "./config.ts";
 import { buildApp, createClients } from "./app.ts";
 import { syncRegistry } from "./registry/service.ts";
+import { verifyRegistry } from "./registry/verify.ts";
 import { createDb, runMigrations } from "./db/client.ts";
 import { FlowEngine } from "./flows/engine.ts";
 import { startWorker } from "./flows/worker.ts";
@@ -13,6 +14,8 @@ await syncRegistry(db, config.network, { usdcTestnetContract: config.usdcTestnet
 const clients = createClients(config, fetch, db);
 const now = () => new Date();
 const app = buildApp({ config, db, logger: true, fetch, now, clients });
+const checked = await verifyRegistry(db, clients.stellar!, config.network, (msg, err) => app.log.warn({ err }, msg));
+app.log.info({ verified: checked.verified.length, unreadable: checked.unreadable }, "asset registry checked against the chain");
 const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
 const worker = startWorker({ db, engine, now, log: (msg, err) => app.log.warn({ err }, msg) });
 app.addHook("onClose", () => worker.stop());

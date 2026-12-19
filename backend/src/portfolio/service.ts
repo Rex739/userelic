@@ -2,15 +2,16 @@ import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { transactions } from "../db/schema.ts";
+import { fromUnits } from "../amounts.ts";
 import { AppError, badRequest } from "../errors.ts";
 import { isContractId, assertAddress } from "../http.ts";
 import { registry } from "../registry/service.ts";
 import { usdcAssetId } from "../registry/seed.ts";
 import type { StellarClient } from "../stellar/client.ts";
-import { ValuationService } from "../valuation/service.ts";
+import { VALUE_DECIMALS, ValuationService } from "../valuation/service.ts";
 import { openFlowViews } from "../flows/engine.ts";
 import type { FlowView } from "../flows/engine.ts";
-import type { PriceSource, Valuation } from "../valuation/service.ts";
+import type { PriceSource, Valuation, ValuationStatus } from "../valuation/service.ts";
 
 export interface LendingPositionView {
   marketId: string;
@@ -18,6 +19,25 @@ export interface LendingPositionView {
   collateral: { amount: string; decimals: number }; // decimal-integer base units
   debtAssetId: string;
   debt: { amount: string; decimals: number };
+}
+/** A position with its USD value. Values are null when there is no fresh price; ltvPct is debt / collateral value. */
+export interface ValuedPositionView extends LendingPositionView {
+  collateralValue: string | null; // VALUE_DECIMALS
+  debtValue: string | null;
+  ltvPct: string | null;
+  valuationStatus: ValuationStatus;
+}
+/**
+ * Wallet plus collateral minus debt. Anything unknown makes the affected figures null, never zero: netUsd is null
+ * unless every position was read and valued. `complete` is also false when a wallet holding has no fresh value.
+ */
+export interface NetWorthView {
+  walletUsd: string;
+  collateralUsd: string | null;
+  debtUsd: string | null;
+  netUsd: string | null;
+  complete: boolean;
+  valueDecimals: number;
 }
 export interface PositionsSource {
   positions(stellarAddress: string): Promise<LendingPositionView[]>;
@@ -43,11 +63,12 @@ export interface PortfolioView {
   address: string;
   network: string;
   holdings: HoldingView[];
-  lendingPositions: LendingPositionView[] | null;
+  lendingPositions: ValuedPositionView[] | null;
   positionsStatus: PositionsStatus;
   positionsError?: { code: string; message: string };
   openFlows: FlowView[];
   valuation: Valuation;
+  netWorth: NetWorthView;
 }
 
 export interface PortfolioDeps {
@@ -57,6 +78,41 @@ export interface PortfolioDeps {
   positions?: PositionsSource;
   now: () => Date;
   log?: (msg: string, err: unknown) => void;
+}
+
+/** debt / collateral as a percentage with two decimals, rounded up so risk is never understated. */
+function ltvPct(debt: bigint, collateral: bigint): string | null {
+  if (debt === 0n) return "0";
+  if (collateral === 0n) return null;
+  return fromUnits((debt * 10_000n + collateral - 1n) / collateral, 2);
+}
+
+async function valuePositions(valuer: ValuationService, positions: LendingPositionView[]): Promise<ValuedPositionView[]> {
+  const { items } = await valuer.value(positions.flatMap((p) => [
+    { assetId: p.collateralAssetId, amount: BigInt(p.collateral.amount), decimals: p.collateral.decimals },
+    { assetId: p.debtAssetId, amount: BigInt(p.debt.amount), decimals: p.debt.decimals },
+  ]));
+  return positions.map((p, i) => {
+    const col = items[2 * i]!, debt = items[2 * i + 1]!;
+    const valuationStatus = [col, debt].find((x) => x.valuationStatus === "unavailable")?.valuationStatus
+      ?? [col, debt].find((x) => x.valuationStatus === "stale")?.valuationStatus ?? "ok";
+    return {
+      ...p, collateralValue: col.value, debtValue: debt.value, valuationStatus,
+      ltvPct: valuationStatus === "ok" ? ltvPct(BigInt(debt.value!), BigInt(col.value!)) : null,
+    };
+  });
+}
+
+function netWorth(wallet: Valuation, positions: ValuedPositionView[] | null): NetWorthView {
+  const base = { walletUsd: wallet.totalUsd, valueDecimals: VALUE_DECIMALS };
+  if (!positions || positions.some((p) => p.valuationStatus !== "ok"))
+    return { ...base, collateralUsd: null, debtUsd: null, netUsd: null, complete: false };
+  const sum = (f: (p: ValuedPositionView) => string | null) => positions.reduce((t, p) => t + BigInt(f(p)!), 0n);
+  const collateral = sum((p) => p.collateralValue), debt = sum((p) => p.debtValue);
+  return {
+    ...base, collateralUsd: collateral.toString(), debtUsd: debt.toString(),
+    netUsd: (BigInt(wallet.totalUsd) + collateral - debt).toString(), complete: wallet.excludedFromTotal.length === 0,
+  };
 }
 
 export class PortfolioService {
@@ -97,17 +153,19 @@ export class PortfolioService {
       }
     });
 
-    const valuation = await new ValuationService(this.d.prices, this.d.now, usdcAssetId(this.d.config),
-      (e) => this.d.log?.("price source failed", e))
-      .value(holdings.flatMap((h) => (h.amount === null ? [] : [{ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals }])));
+    const valuer = new ValuationService(this.d.prices, this.d.now, usdcAssetId(this.d.config),
+      (e) => this.d.log?.("price source failed", e));
+    const valuation = await valuer.value(holdings.flatMap((h) => (h.amount === null ? [] : [{ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals }])));
     valuation.excludedFromTotal.push(...unavailable);
+    const { lendingPositions, ...positions } = await this.positions(address);
+    const valued = lendingPositions && await valuePositions(valuer, lendingPositions);
     return {
-      address, network: this.d.config.network, holdings, ...(await this.positions(address)),
-      openFlows: await openFlowViews(db, address, this.d.now()), valuation,
+      address, network: this.d.config.network, holdings, lendingPositions: valued, ...positions,
+      openFlows: await openFlowViews(db, address, this.d.now()), valuation, netWorth: netWorth(valuation, valued),
     };
   }
 
-  private async positions(address: string): Promise<Pick<PortfolioView, "lendingPositions" | "positionsStatus" | "positionsError">> {
+  private async positions(address: string): Promise<{ lendingPositions: LendingPositionView[] | null } & Pick<PortfolioView, "positionsStatus" | "positionsError">> {
     if (this.d.config.network !== "mainnet") return { lendingPositions: [], positionsStatus: "unsupported_network" };
     const source = this.d.positions;
     if (!source) return { lendingPositions: null, positionsStatus: "not_configured" };

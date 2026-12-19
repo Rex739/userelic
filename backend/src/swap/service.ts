@@ -160,10 +160,15 @@ export class SwapService {
     if (transaction.status !== "succeeded") return { transaction };
     try {
       const acct = await stellar.getAccount(input.address);
-      return {
-        transaction,
-        balances: acct.balances.map((b) => ({ assetId: b.assetId, code: b.code, balance: b.balance.toString(), decimals: b.decimals })),
-      };
+      const balances: BalanceView[] = acct.balances.map((b) => ({ assetId: b.assetId, code: b.code, balance: b.balance.toString(), decimals: b.decimals }));
+      // Horizon only knows classic assets; a Soroban token's balance is read from its contract. If that read fails the
+      // token is left out (unknown), never shown as zero.
+      const asset = await registry.get(db, row.assetId);
+      if (asset.kind === "soroban") {
+        const bal = await stellar.getTokenBalance(asset.contractId, input.address).catch(() => undefined);
+        if (bal !== undefined) balances.push({ assetId: asset.id, code: asset.code, balance: bal.toString(), decimals: asset.decimals });
+      }
+      return { transaction, balances };
     } catch {
       return { transaction }; // the swap landed; a balance read failure must not mask that
     }

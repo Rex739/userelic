@@ -18,6 +18,8 @@ export interface Config {
   blendPools: string[];
   /** Trust X-Forwarded-For (Fastify trustProxy) so per-IP rate limits see the client behind a reverse proxy. Default off. */
   trustProxy: boolean;
+  /** Browser origins allowed by CORS (CORS_ORIGINS). ["*"] = any: the API is public and uses no cookies. [] = none. */
+  corsOrigins: string[];
   /** Postgres pool size (DB_POOL_MAX, default 20). Flow advance/sign hold one connection for their whole locked step. */
   dbPoolMax: number;
   /** Contract id of the Circle testnet USDC SAC (USDC_TESTNET_CONTRACT); required when NETWORK=testnet. */
@@ -43,6 +45,18 @@ function parseBlendPools(raw: string | undefined): string[] {
   return [...new Set(ids)];
 }
 
+function parseCorsOrigins(raw: string | undefined): string[] {
+  if (raw === undefined) return ["*"];
+  const list = raw.split(",").map((x) => x.trim()).filter(Boolean);
+  for (const o of list) {
+    if (o === "*") continue;
+    let origin: string | undefined;
+    try { origin = new URL(o).origin; } catch { /* reported below */ }
+    if (origin !== o) throw new ConfigError(`CORS_ORIGINS entry is not an origin like https://app.example.com: ${o}`);
+  }
+  return [...new Set(list)];
+}
+
 export function loadConfig(env: Record<string, string | undefined>): Config {
   const network = env.NETWORK;
   if (network !== "mainnet" && network !== "testnet")
@@ -66,6 +80,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     nearRpcUrl: env.NEAR_RPC_URL || "https://rpc.mainnet.near.org",
     blendPools: parseBlendPools(env.BLEND_POOLS),
     trustProxy: /^(1|true)$/i.test(env.TRUST_PROXY ?? ""),
+    corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
     dbPoolMax,
     usdcTestnetContract: env.USDC_TESTNET_CONTRACT || undefined,
   };

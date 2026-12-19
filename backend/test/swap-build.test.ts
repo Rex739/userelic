@@ -160,8 +160,10 @@ test("submit twice sends once, same transaction id, records quote_id, returns ba
   assert.ok(a.balances.some((b: any) => b.code === "USDC" && b.balance === "12500000"));
   const r2 = await s.app.inject({ method: "POST", url: "/v1/swap/submit", payload });
   assert.equal(r2.json().transaction.id, a.transaction.id);
-  const rpcCalls = s.ff.calls.filter((c) => c.url.startsWith("https://soroban-testnet"));
-  assert.equal(rpcCalls.length, 2); // one send + one poll; the second submit hits the stored row
+  const methods = await Promise.all(s.ff.calls.filter((c) => c.url.startsWith("https://soroban-testnet"))
+    .map(async (c) => ((await c.json()) as any).method));
+  // One send + one poll; the second submit hits the stored row. Each submit also reads the Soroban token's balance.
+  assert.deepEqual(methods, ["sendTransaction", "getTransaction", "simulateTransaction", "simulateTransaction"]);
   const [row] = await s.db.select().from(transactions).where(eq(transactions.id, a.transaction.id));
   assert.equal(row.quoteId, s.quoteId);
   assert.equal(row.kind, "swap");

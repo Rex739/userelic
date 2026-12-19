@@ -39,7 +39,7 @@ export class RegistryService {
       }
       const row = {
         code: s.code, issuer: s.issuer, contractId: s.contractId, decimals: s.decimals, kind: s.kind,
-        provider: s.provider, exposure: s.exposure, notes: s.notes, capabilities, updatedAt: now,
+        provider: s.provider, exposure: s.exposure, minBuy: s.minBuy ?? null, notes: s.notes, capabilities, updatedAt: now,
       };
       await db.insert(assets).values({ id: s.id, ...row }).onConflictDoUpdate({ target: assets.id, set: row });
     }

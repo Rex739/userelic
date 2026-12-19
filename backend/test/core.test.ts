@@ -73,14 +73,16 @@ test("GET /v1/health stays 200 and reports a provider that is down", async () =>
 });
 test("GET /v1/health: a probe is cut off after 2 s (timeout), and mainnet+key probes Templar and NEAR", async () => {
   const cfg = { ...testConfig, network: "mainnet" as const, templarApiKey: "t", soroswapApiKey: "s" };
-  const hang = (req: Request) => new Promise<Response>((_res, rej) => req.signal.addEventListener("abort", () => rej(Object.assign(new Error("t"), { name: "TimeoutError" }))));
+  // Listen on the caller's own signal: one derived by `new Request(...)` dies when that Request is garbage-collected,
+  // and the abort would then never arrive.
+  const hang = (signal: AbortSignal) => new Promise<Response>((_res, rej) => signal.addEventListener("abort", () => rej(Object.assign(new Error("t"), { name: "TimeoutError" }))));
   const base = fakeFetch({
     [`GET ${cfg.horizonUrl}/`]: () => ({}), [`POST ${cfg.rpcUrl}/`]: () => ({}),
     "GET https://api.soroswap.finance/": () => ({}), "GET https://api.templarfi.org/v1": () => ({}),
     "POST https://rpc.mainnet.near.org/": () => ({}),
   });
   const ff = ((i: any, init: any) => String(i).startsWith("https://rpc.mainnet.near.org")
-    ? hang(new Request(i, init)) : base(i, init)) as typeof fetch;
+    ? hang(init.signal) : base(i, init)) as typeof fetch;
   const app = await testApp({ config: cfg, fetch: ff });
   const t0 = Date.now();
   const p = (await app.inject("/v1/health")).json().providers;

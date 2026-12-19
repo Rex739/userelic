@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Config } from "./config.ts";
 import type { Db } from "./db/client.ts";
 import type { FetchLike } from "./http.ts";
+import { registerCors } from "./cors.ts";
 import { AppError } from "./errors.ts";
 import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
@@ -41,16 +42,18 @@ export interface Deps {
 }
 
 /**
- * Production clients. Templar (and the price, borrow and positions sources built on it) is wired only on mainnet:
+ * Production clients. Templar (and the price, borrow and positions sources built on it) is wired only on mainnet
+ * (its prices without an API key, as that read is public; everything else needs the key):
  * Templar lends on NEAR mainnet against Stellar mainnet assets, and the universal account derived from a G key is the
  * same on both networks, so a testnet deployment must never reach it.
  */
 export function createClients(config: Config, fetchFn: FetchLike, db: Db): Clients {
   const stellar = new StellarClient(config, fetchFn);
   const clients: Clients = { stellar, soroswap: new SoroswapClient(config, fetchFn) };
-  if (config.network === "mainnet" && config.templarApiKey) {
+  if (config.network === "mainnet") {
     const templar = new TemplarClient(config, fetchFn);
-    Object.assign(clients, { templar, prices: templar, borrow: templar, positions: new TemplarPositionsSource(templar) });
+    clients.prices = templar;
+    if (config.templarApiKey) Object.assign(clients, { templar, borrow: templar, positions: new TemplarPositionsSource(templar) });
   }
   if (config.blendPools.length) clients.blend = new BlendDiscovery(config, stellar, db);
   return clients;
@@ -86,6 +89,8 @@ export const GET_LIMIT_PER_MIN = 300;
 
 export function buildApp(deps: Deps): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false, trustProxy: deps.config.trustProxy });
+
+  registerCors(app, deps.config.corsOrigins);
 
   app.setErrorHandler((err: any, req, reply) => {
     if (err instanceof AppError) {

@@ -28,9 +28,10 @@ The OpenAPI document is served at `GET /v1/openapi.json`. Every route documents 
 | `USDC_TESTNET_CONTRACT` | when `NETWORK=testnet` | Circle testnet USDC SAC contract id (`C...`) |
 | `SOROBAN_RPC_URL`, `HORIZON_URL` | no | default to the public endpoints for the network |
 | `SOROSWAP_API_KEY`, `SOROSWAP_BASE_URL` | no | Soroswap quotes/builds; default base `https://api.soroswap.finance` |
-| `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). On mainnet without a key, lending routes return 503 `provider_not_configured`. Default base `https://api.templarfi.org/v1` |
+| `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). On mainnet without a key, lending routes return 503 `provider_not_configured`; prices still work, because Templar serves them without a key. Default base `https://api.templarfi.org/v1` |
 | `NEAR_RPC_URL` | no | NEAR RPC, used only for a recent block hash when creating a universal account. Default `https://rpc.mainnet.near.org` |
 | `BLEND_POOLS` | no | comma-separated Blend v2 pool contract ids to inspect for RWA collateral (discovery only) |
+| `CORS_ORIGINS` | no | comma-separated browser origins allowed to call the API, e.g. `https://app.example.com,http://localhost:3000`. Unset = any origin (the API is public and uses no cookies); empty = none |
 | `DB_POOL_MAX` | no | Postgres pool size, default `20`. A flow sign/refresh holds one connection (and the flow's row lock) while it talks to the network, so keep this above the expected concurrent flow requests plus the worker |
 | `TRUST_PROXY` | no | `true`/`1` when behind a reverse proxy, so per-IP rate limits use `X-Forwarded-For`. Default off; leave off when exposed directly, or clients can spoof their IP |
 
@@ -47,6 +48,15 @@ wired only when `NETWORK=mainnet`. On testnet:
 
 The registry holds only the configured network's assets: each startup sync deletes rows of the other network. USDC is
 always resolved by its seeded id (mainnet SAC, or `stellar:<USDC_TESTNET_CONTRACT>`), never by asset code.
+
+## Asset registry
+
+Every issuer in `src/registry/seed.ts` was checked against the issuer's own domain, because mainnet has many fake tokens
+with well-known codes. At startup each asset is checked against the chain: a wrong contract or wrong decimals stops the
+server; a contract that cannot be read only logs a warning. JQQQ is not listed: the only classic `JQQQ` with holders is
+issued by an unrelated party. Add it once the fund's official contract id is known.
+
+`GET /v1/assets` includes `notes` (issuer controls, redemption) and `minBuy` (base units; `null` when none is documented).
 
 ## Rate limits
 
@@ -112,7 +122,8 @@ Error example: `{ "error": { "code": "invalid_amount", "message": "…" } }`.
   "lendingPositions": null, "positionsStatus": "unavailable",
   "positionsError": { "code": "provider_unavailable", "message": "templar is unavailable" },
   "openFlows": [],
-  "valuation": { "items": [ … ], "totalUsd": "12500000", "valueDecimals": 7, "excludedFromTotal": ["stellar:CC64…"] } }
+  "valuation": { "items": [ … ], "totalUsd": "12500000", "valueDecimals": 7, "excludedFromTotal": ["stellar:CC64…"] },
+  "netWorth": { "walletUsd": "12500000", "collateralUsd": null, "debtUsd": null, "netUsd": null, "complete": false, "valueDecimals": 7 } }
 ```
 
 - A token balance that cannot be read is listed with `amount: null`, `balanceStatus: "unavailable"`, left out of
@@ -120,6 +131,10 @@ Error example: `{ "error": { "code": "invalid_amount", "message": "…" } }`.
 - `positionsStatus`: `ok` (`lendingPositions` is the full list), `unavailable` (the source failed; `lendingPositions`
   is `null` — debt is unknown, never shown as empty — and `positionsError.code` says why), `not_configured` (mainnet
   without a Templar key; `null`), `unsupported_network` (testnet; `[]`).
+- Each lending position also has `collateralValue`, `debtValue`, `ltvPct` (debt as a percentage of collateral value,
+  rounded up) and `valuationStatus`. Values use NAV or oracle prices, never DEX quotes.
+- `netWorth` is wallet + collateral - debt. `netUsd` is `null` unless every position was read and has a fresh price;
+  `complete` is also `false` when a wallet holding has no fresh price.
 - The Horizon account read (classic balances) is still required: if it fails the request is a 502.
 
 ## Signing model
@@ -154,6 +169,25 @@ returns several transactions (a trustline, then the swap), it asks for each sign
 that order and stops at the first that does not succeed. On success it appends `buy` and `sell` records with both
 swap hashes.
 
+For the Templar borrow route, run one full cycle (deposit and borrow, repay, withdraw) on mainnet:
+
+```sh
+node scripts/lending.ts --market ixlmustry-ixlmusdc.v1.tmplr.near --address G... --collateral 10 --borrow 1
+```
+
+It asks for each wallet signature and a typed `YES` before every submission, and records `borrow_templar` evidence only
+after the whole cycle succeeds. The wallet needs slightly more USDC than it borrows, to cover interest and bridge fees. If
+a run stops part way, continue with `--flow <id>` and/or `--from repay|withdraw`.
+
+## Depth log
+
+```sh
+node scripts/depth.ts [--server URL] [--sizes 1,10,50,100] [--out depth.json]
+```
+
+Quotes buying each asset at each size and selling it straight back, and prints the round-trip cost. It only asks for
+quotes; the server stores each one in the `quotes` table.
+
 ## Known limitations
 
 1. New collateral. The Templar asset table maps deJAAA, deJTRSY, USTRY, CETES and USDC (ids from Templar's public
@@ -166,6 +200,10 @@ swap hashes.
    - Any other Templar market (e.g. XLM, BTC collateral) has unmapped collateral (`collateralAssetId: null`) and
      cannot be used through this API.
    - The bridge deposit path for USTRY/CETES is unverified live (no round trip has been run).
-2. The Templar and Blend request shapes were built from their OpenAPI and contract sources and are unverified against the
-   live services.
-3. Routes stay `unverified` until the round-trip script records evidence hashes.
+2. Checked against live mainnet on 2026-12-18 (reads only): registry contracts, Templar `/markets` and `/prices`, Blend
+   discovery. Still unverified live: Soroswap quotes and swaps, and every Templar call that needs a key (accounts,
+   positions, bridge, prepare, relayer).
+3. Blend cannot be borrowed from. The one known pool with RWA collateral and USDC (Etherfuse,
+   `CDMAVJPFXPADND3YRL4BSM3AKZWCTFMX27GLLXCML3PD62HEQS5FPVAI`) is frozen by its admin, so its contract rejects borrows and
+   new collateral. Such pools are listed with `state: "disabled"` and `unavailableReason`.
+4. Routes stay `unverified` until the round-trip script records evidence hashes.

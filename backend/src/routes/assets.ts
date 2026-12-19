@@ -6,7 +6,7 @@ import type { Asset } from "../registry/service.ts";
 
 export const assetView = (a: Asset) => ({
   id: a.id, code: a.code, issuer: a.issuer, contractId: a.contractId, decimals: a.decimals,
-  provider: a.provider, exposure: a.exposure, notes: a.notes, routes: a.capabilities,
+  provider: a.provider, exposure: a.exposure, minBuy: a.minBuy, notes: a.notes, routes: a.capabilities,
 });
 
 export function assetRoutes(app: FastifyInstance, deps: Deps) {

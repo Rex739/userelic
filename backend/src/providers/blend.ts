@@ -16,10 +16,16 @@ import type { StellarClient } from "../stellar/client.ts";
  *      r_two, r_three, reactivity: u32; supply_cap: i128; enabled: bool }. c_factor / l_factor are fixed point with
  *      7 decimals (1e7 == 1.0). Contract structs encode as ScMap with symbol keys (scValToNative -> plain object).
  *
+ *  - pool/src/storage.rs: struct PoolConfig { oracle, min_collateral, bstop_rate, status: u32, max_positions }, read with
+ *      get_config. pool/src/pool/pool.rs require_action_allowed: status > 1 rejects borrows; status > 3 (frozen) also
+ *      rejects supplying collateral.
+ *
+ * A pool that rejects borrows is listed as "disabled" with the reason, so it is never mistaken for a usable route.
+ *
  * Interpretation: a market is "USDC borrowable" when the USDC reserve is in the pool, `enabled`, and `l_factor > 0`
  * (l_factor 0 means liabilities are weighted infinitely, i.e. the reserve cannot be borrowed). An RWA is collateral
  * when its reserve is `enabled` and `c_factor > 0`. Discovery only: nothing here builds transactions, and every
- * entry stays "unverified" until route evidence exists. Templar-only fields are null (no numbers are invented).
+ * open entry stays "unverified" until route evidence exists. Templar-only fields are null (no numbers are invented).
  */
 
 export interface BlendMarketView {
@@ -35,7 +41,8 @@ export interface BlendMarketView {
   availableLiquidity: null;
   minBorrow: null;
   oracle: null;
-  state: "unverified";
+  state: "unverified" | "disabled";
+  unavailableReason?: "pool_on_ice" | "pool_frozen" | "pool_in_setup";
 }
 
 const unexpected = (field: string) =>
@@ -46,6 +53,13 @@ export function fixed7(n: number): string {
   const s = String(n).padStart(8, "0");
   const frac = s.slice(-7).replace(/0+$/, "");
   return frac ? `${s.slice(0, -7)}.${frac}` : s.slice(0, -7);
+}
+
+/** Why a pool in this status rejects borrows; undefined when it accepts them (0 and 1 are active). */
+export function blockedReason(status: number): BlendMarketView["unavailableReason"] {
+  if (status <= 1) return undefined;
+  if (status <= 3) return "pool_on_ice";
+  return status === 6 ? "pool_in_setup" : "pool_frozen";
 }
 
 interface ReserveCfg { cFactor: number; lFactor: number; enabled: boolean }
@@ -68,6 +82,12 @@ export class BlendDiscovery {
     return { cFactor: c.c_factor, lFactor: c.l_factor, enabled: c.enabled };
   }
 
+  private async blocked(pool: string): Promise<BlendMarketView["unavailableReason"]> {
+    const c = scValToNative(await this.stellar.simulateRead(pool, "get_config")) as any;
+    if (!Number.isInteger(c?.status) || c.status < 0) throw unexpected("get_config.status");
+    return blockedReason(c.status);
+  }
+
   async markets(poolIds: string[]): Promise<BlendMarketView[]> {
     if (poolIds.length === 0) return [];
     const all = await registry.list(this.db);
@@ -82,15 +102,18 @@ export class BlendDiscovery {
       if (!inPool.has(usdc.contractId)) continue;
       const u = await this.reserveConfig(pool, usdc.contractId);
       if (!u.enabled || u.lFactor <= 0) continue;
+      let status: { reason: BlendMarketView["unavailableReason"] } | undefined; // read once, only if there is an entry to show
       for (const rwa of rwas) {
         if (!inPool.has(rwa.contractId)) continue;
         const c = await this.reserveConfig(pool, rwa.contractId);
         if (!c.enabled || c.cFactor <= 0) continue;
+        status ??= { reason: await this.blocked(pool) };
         out.push({
           provider: "blend", marketId: pool, collateralAssetId: rwa.id, borrowAssetId: usdc.id,
           collateralFactor: fixed7(c.cFactor), liabilityFactor: fixed7(u.lFactor),
           maintenanceRatio: null, liquidationRatio: null, borrowAprPct: null, availableLiquidity: null, minBorrow: null,
-          oracle: null, state: "unverified",
+          oracle: null, state: status.reason ? "disabled" : "unverified",
+          ...(status.reason ? { unavailableReason: status.reason } : {}),
         });
       }
     }

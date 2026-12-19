@@ -28,7 +28,7 @@ export const HealthResponse = open({
 });
 
 export const AssetsResponse = open({
-  assets: Type.Array(open({ id: Type.String(), code: Type.String(), decimals: Type.Integer() })),
+  assets: Type.Array(open({ id: Type.String(), code: Type.String(), decimals: Type.Integer(), minBuy: nullable(Type.String()), notes: Type.String() })),
 });
 
 export const QuoteResponse = open({
@@ -51,6 +51,10 @@ export const PortfolioResponse = open({
   lendingPositions: Type.Union([Type.Array(open({})), Type.Null()]),
   positionsStatus: Type.String(), positionsError: Type.Optional(open({ code: Type.String(), message: Type.String() })),
   openFlows: Type.Array(open({})), valuation: open({}),
+  netWorth: open({
+    walletUsd: Type.String(), collateralUsd: nullable(Type.String()), debtUsd: nullable(Type.String()),
+    netUsd: nullable(Type.String()), complete: Type.Boolean(), valueDecimals: Type.Integer(),
+  }),
 });
 export const TransactionsResponse = open({
   items: Type.Array(open({ id: Type.String(), kind: Type.String(), status: Type.String() })),
