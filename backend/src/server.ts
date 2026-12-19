@@ -1,0 +1,37 @@
+import { loadConfig } from "./config.ts";
+import { buildApp, createClients } from "./app.ts";
+import { syncRegistry } from "./registry/service.ts";
+import { verifyRegistry } from "./registry/verify.ts";
+import { createDb, runMigrations } from "./db/client.ts";
+import { FlowEngine } from "./flows/engine.ts";
+import { startWorker } from "./flows/worker.ts";
+
+const config = loadConfig(process.env);
+await runMigrations(config.databaseUrl);
+const db = createDb(config.databaseUrl, config.dbPoolMax);
+await syncRegistry(db, config.network, { usdcTestnetContract: config.usdcTestnetContract });
+// Templar (lending, prices, positions) is wired on mainnet only; see createClients.
+const clients = createClients(config, fetch, db);
+const now = () => new Date();
+const app = buildApp({ config, db, logger: true, fetch, now, clients });
+const checked = await verifyRegistry(db, clients.stellar!, config.network, (msg, err) => app.log.warn({ err }, msg));
+app.log.info({ verified: checked.verified.length, unreadable: checked.unreadable }, "asset registry checked against the chain");
+const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
+const worker = startWorker({ db, engine, now, log: (msg, err) => app.log.warn({ err }, msg) });
+app.addHook("onClose", () => worker.stop());
+
+// Graceful shutdown: stop accepting requests, let in-flight ones finish, stop the worker (onClose), then exit.
+let closing = false;
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (closing) return;
+    closing = true;
+    app.log.info({ signal }, "shutting down");
+    app.close().then(
+      () => process.exit(0),
+      (err) => { app.log.error({ err }, "shutdown failed"); process.exit(1); },
+    );
+  });
+}
+
+await app.listen({ port: config.port, host: "0.0.0.0" });

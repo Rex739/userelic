@@ -1,0 +1,16 @@
+{
+  "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+  "amountIn": "10000000",
+  "assetOut": "CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL",
+  "amountOut": "987654321098765432",
+  "otherAmountThreshold": "977777777777777777",
+  "priceImpactPct": "0.42",
+  "platform": "aggregator",
+  "routePlan": [
+    { "swapInfo": { "protocol": "soroswap", "path": ["CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75", "CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL"] }, "percent": "100" }
+  ],
+  "tradeType": "EXACT_IN",
+  "rawTrade": { "distribution": [{ "protocol_id": "soroswap", "path": ["CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75", "CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL"], "parts": 1 }] },
+  "trustlineInfo": { "trustlineCostAssetIn": "0", "trustlineCostAssetOut": "0" },
+  "platformFee": { "feeBps": 50, "feeAmount": "50000" }
+}

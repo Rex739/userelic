@@ -1,0 +1,8 @@
+{
+  "pool": "CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD",
+  "reserves": [
+    { "asset": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75", "decimals": 7, "c_factor": 9500000, "l_factor": 9500000, "enabled": true },
+    { "asset": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA", "decimals": 7, "c_factor": 7500000, "l_factor": 7500000, "enabled": true },
+    { "asset": "CC64WBDGS6QQP22QTTIACYIXT3WF7BBQEYOQPLTP7GTKYY7PZ74QYGSL", "decimals": 18, "c_factor": 5000000, "l_factor": 0, "enabled": true }
+  ]
+}

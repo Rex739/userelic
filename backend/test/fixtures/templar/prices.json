@@ -1,0 +1,4 @@
+{ "data": [
+  { "assetId": "nep245:v2_1.omni.hot.tg:1100_111bzQBB66Lr9d7WU1sDna78SqG5x1ZraFjkpPdiYXjHFRnZJUhuV", "symbol": "deJAAA", "price": 1.0234, "confidence": 0.002, "timestamp": 1792613300, "source": "pyth" },
+  { "assetId": "nep245:v2_1.omni.hot.tg:1100_111bzQBB65GxAPAVoxqmMcgYo5oS3txhqs1Uh1cgahKQUeTUq1TJu", "symbol": "USDC", "price": 1, "confidence": 0.0001, "timestamp": 1792613300, "source": "pyth" }
+], "meta": { "timestamp": 1792613316 } }

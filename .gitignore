@@ -1,0 +1,8 @@
+.superpowers/
+node_modules/
+.env*
+!.env.example
+backend/.pgdata/
+
+# Templar OpenAPI reference docs (downloaded, ~245 KB)
+backend/test/fixtures/templar/openapi/
