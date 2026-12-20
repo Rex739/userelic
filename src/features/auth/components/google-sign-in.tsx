@@ -16,9 +16,8 @@ function GoogleIcon() {
 }
 
 function PrivyGoogleSignIn() {
-  const { ready, authenticated, logout } = usePrivy();
+  const { ready, authenticated } = usePrivy();
   const [error, setError] = useState<string | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
   const { initOAuth, loading } = useLoginWithOAuth({
     onComplete: () => setError(null),
     onError: () => setError("Google sign-in could not be completed. Please try again."),
@@ -33,27 +32,10 @@ function PrivyGoogleSignIn() {
     }
   }
 
-  async function signOut() {
-    setError(null);
-    setSigningOut(true);
-    try {
-      await logout();
-    } catch {
-      setError("Could not sign out. Please try again.");
-    } finally {
-      setSigningOut(false);
-    }
-  }
-
   return (
     <div className="signin-action">
       {authenticated && ready ? (
-        <>
-          <p role="status">You’re signed in.</p>
-          <Button className="signin-google" variant="outline" size="lg" disabled={signingOut} onClick={signOut}>
-            {signingOut ? "Signing out…" : "Sign out"}
-          </Button>
-        </>
+        <p role="status">Opening your overview…</p>
       ) : (
         <Button className="signin-google" variant="outline" size="lg" disabled={!ready || loading} onClick={startSignIn}>
           <GoogleIcon />

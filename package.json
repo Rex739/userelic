@@ -24,7 +24,8 @@
     "recharts": "latest",
     "tailwind-merge": "latest",
     "tw-animate-css": "latest",
-    "zustand": "latest"
+    "zustand": "latest",
+    "jose": "^4.15.9"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "latest",
@@ -36,5 +37,7 @@
     "tailwindcss": "latest",
     "typescript": "^5"
   },
-  "engines": { "node": ">=20.9.0" }
+  "engines": {
+    "node": ">=20.9.0"
+  }
 }
