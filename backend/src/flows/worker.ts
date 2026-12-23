@@ -1,6 +1,7 @@
 import type { Db } from "../db/client.ts";
 import { dueFlowIds } from "./engine.ts";
 import type { FlowEngine } from "./engine.ts";
+import type { AccountFunder } from "../funding/service.ts";
 
 export const WORKER_INTERVAL_MS = 5_000;
 
@@ -17,11 +18,12 @@ export interface FlowWorker {
  * transient provider errors). The timer is unref'd so it never keeps the process alive; call stop() on shutdown.
  */
 export function startWorker(o: {
-  db: Db; engine: FlowEngine; now: () => Date; intervalMs?: number; log?: (msg: string, err: unknown) => void;
+  db: Db; engine: FlowEngine; funder?: AccountFunder; now: () => Date; intervalMs?: number; log?: (msg: string, err: unknown) => void;
 }): FlowWorker {
   let inFlight: Promise<void> | undefined;
   let stopped = false;
   const pass = async () => {
+    await o.funder?.run(o.db).catch((e) => o.log?.("account funding pass failed", e));
     try {
       for (const id of await dueFlowIds(o.db, o.now())) {
         if (stopped) break;

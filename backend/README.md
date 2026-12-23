@@ -1,7 +1,7 @@
 # userelic backend
 
 Fastify + Postgres (Drizzle) API for Stellar RWA swaps and Templar/Blend lending flows. The backend never holds or
-sees a secret key: the user signs in their own wallet. Amounts are bigint-safe decimal-integer strings in smallest
+sees a user's secret key: it creates each user's wallet through Privy, but only the user can authorize signing. Amounts are bigint-safe decimal-integer strings in smallest
 units, with `decimals` alongside. Errors are always `{ "error": { "code", "message", "details?" } }` with snake_case codes.
 
 ## Setup
@@ -30,8 +30,14 @@ The OpenAPI document is served at `GET /v1/openapi.json`. Every route documents 
 | `SOROSWAP_API_KEY`, `SOROSWAP_BASE_URL` | no | Soroswap quotes/builds; default base `https://api.soroswap.finance` |
 | `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). On mainnet without a key, lending routes return 503 `provider_not_configured`; prices still work, because Templar serves them without a key. Default base `https://api.templarfi.org/v1` |
 | `NEAR_RPC_URL` | no | NEAR RPC, used only for a recent block hash when creating a universal account. Default `https://rpc.mainnet.near.org` |
+| `PRIVY_APP_ID`, `PRIVY_APP_SECRET` | no (both or neither) | Privy login and wallet creation; use the same app id as the frontend. Without them `/v1/me` routes return 503 `provider_not_configured`. The secret is server-only |
+| `FUNDER_SECRET_KEY` | no | Secret key (`S...`) of the platform account that opens new users' accounts; see [Account funding](#account-funding). Use a dedicated account |
+| `ACCOUNT_FUNDING_XLM` | no | starting balance per new account, default `2.5` (1 to 10) |
+| `ACCOUNT_FUNDING_DAILY_LIMIT` | no | most accounts funded in any 24 hours, default `50` |
+| `SETUP_FEE_ADDRESS` | no | Platform account (`G...`) that receives the wallet setup fee; it needs a USDC trustline. Unset = no fee. See [Setup fee](#setup-fee) |
+| `SETUP_FEE_USDC` | no | setup fee, default `0.30` (0 to 5) |
 | `BLEND_POOLS` | no | comma-separated Blend v2 pool contract ids to inspect for RWA collateral (discovery only) |
-| `CORS_ORIGINS` | no | comma-separated browser origins allowed to call the API, e.g. `https://app.example.com,http://localhost:3000`. Unset = any origin (the API is public and uses no cookies); empty = none |
+| `CORS_ORIGINS` | no | comma-separated browser origins allowed to call the API, e.g. `https://app.example.com,http://localhost:3000`. Unset = any origin (the API uses no cookies); empty = none |
 | `DB_POOL_MAX` | no | Postgres pool size, default `20`. A flow sign/refresh holds one connection (and the flow's row lock) while it talks to the network, so keep this above the expected concurrent flow requests plus the worker |
 | `TRUST_PROXY` | no | `true`/`1` when behind a reverse proxy, so per-IP rate limits use `X-Forwarded-For`. Default off; leave off when exposed directly, or clients can spoof their IP |
 
@@ -79,6 +85,9 @@ the endpoint cannot be used to amplify load on providers. `reachable` is `null` 
 | Route | Purpose |
 |---|---|
 | `GET /v1/health` | liveness, network, and per provider (`horizon`, `sorobanRpc`, `soroswap`, `templar`, `nearRpc`) `{ configured, reachable, checkedAt?, error? }`; see [Health](#health) |
+| `POST /v1/me/wallet` | sign up: create the user's one Stellar wallet, or return it; see [Sign-up](#sign-up-and-wallets) |
+| `GET /v1/me` | the logged-in user and wallet; 404 `user_not_found` before sign-up |
+| `POST /v1/me/wallet/usdc`, `/usdc/submit` | let the wallet receive USDC; see [USDC setup](#usdc-setup) |
 | `GET /v1/assets` | registry with per-route state (`live`, `unverified`, `disabled`) |
 | `GET /v1/portfolio/:address` | balances, positions, valuation, open flows (see [Portfolio](#portfolio)) |
 | `GET /v1/transactions/:address?limit&cursor` | activity with hashes and status |
@@ -108,7 +117,61 @@ curl -s localhost:8080/v1/swap/quote -H 'content-type: application/json' \
 
 Then `POST /v1/swap/build {quoteId, address}` returns `signing: [{ kind: "stellar_tx", xdr, networkPassphrase, description }]`,
 and `POST /v1/swap/submit {quoteId, address, signedXdr}` returns `{ transaction: { hash, status, ledger }, balances }`.
+If the wallet lacks the receiving asset's trustline (or owes the [setup fee](#setup-fee)), the build returns only that (`steps: ["change_trust"]`): submit it,
+then quote and build again to get the swap. Soroswap does not build a swap before the trustline exists.
 Error example: `{ "error": { "code": "invalid_amount", "message": "…" } }`.
+
+## Sign-up and wallets
+
+Wallets are created only here, never in the browser. After each Privy login the frontend calls (no body):
+
+```sh
+curl -X POST localhost:8080/v1/me/wallet -H "authorization: Bearer $PRIVY_ACCESS_TOKEN"
+```
+```json
+{ "userId": "…", "wallet": { "id": "…", "address": "G…", "status": "activating" },
+  "setupFee": { "amount": "0", "decimals": 7, "status": "none" }, "createdAt": "…" }
+```
+
+It is safe to repeat: the first call creates the wallet and later calls return the same one. A bad or expired token is
+401 `unauthorized`. The wallet is owned by the Privy user with no additional signer, so signing happens in the frontend
+through Privy. "One wallet per user" means per Privy account: a person with two Google accounts can have two.
+
+`wallet.status` is `activating` until the account is open on the Stellar network, then `active`; poll `GET /v1/me`.
+Until then building a swap returns 400 `account_not_found`. The other routes still take an address and do not require a
+login.
+
+### Account funding
+
+A Stellar address does not exist until it receives XLM. With `FUNDER_SECRET_KEY` set, the background worker opens each
+signed-up user's account from the platform's own account (up to 20 per transaction, normally within about 15 s). Without
+it, `wallet.status` stays `unfunded`.
+
+- The default 2.5 XLM covers the 1 XLM minimum, 0.5 XLM for each of two trustlines (USDC and one classic asset), and
+  0.5 XLM for fees and one more trustline. It is the user's XLM: they can move whatever is above the minimum.
+- `ACCOUNT_FUNDING_DAILY_LIMIT` caps what fake sign-ups can cost; users above it wait. `0` pauses funding.
+- Each user is paid at most once. `users.funding_stroops` records what was paid, for charging it back later.
+- Keep only a few days' worth of XLM in the funder account, and run one server instance per funder key. A low balance,
+  a reached limit or a failed transaction is logged as a warning and retried.
+
+### USDC setup
+
+A wallet cannot receive USDC until its owner signs a trustline once. When `wallet.status` is `active`, and before showing
+a deposit address, call `POST /v1/me/wallet/usdc` (bearer token, no body). It returns `{ ready: true, signing: [] }` when
+nothing is needed, otherwise one `stellar_tx` to sign and send to `POST /v1/me/wallet/usdc/submit` as `{ signedXdr }`.
+Before the account is open it is 409 `wallet_not_active`.
+
+### Setup fee
+
+With `SETUP_FEE_ADDRESS` set, a user whose account the platform paid to open pays a one-off USDC fee before their first
+buy. `GET /v1/me` shows it (`setupFee.status`: `none`, `due`, `paid`) so the frontend can disclose it beforehand.
+
+- `POST /v1/swap/build` returns the fee on its own, or together with a missing trustline in one signature, with
+  `setup_fee` in `steps` and the amount in `setupFee`. Submit it, then quote and build again to get the swap.
+- The purchase and the fee must both be affordable, or the build is 400 `insufficient_balance` and nothing is charged.
+- It is charged once. While a payment is being confirmed the build is 409 `setup_fee_pending`.
+- If the fee address does not exist or cannot hold USDC, the fee is skipped rather than blocking purchases.
+- Outside wallets, and wallets the platform did not pay for, owe nothing.
 
 ## Portfolio
 
@@ -164,9 +227,8 @@ node scripts/roundtrip.ts --asset stellar:<contract> --address G... --usdc 1 [--
 
 It prints each unsigned XDR; sign it in your wallet or Stellar Lab and paste the signed XDR (or `@path/to/file`, since
 terminals truncate very long pasted lines). The script never touches secret keys. On mainnet it prints the network and
-amounts and requires typing `YES` before each leg's submissions; testnet runs proceed without the prompt. When a build
-returns several transactions (a trustline, then the swap), it asks for each signed XDR in order, then submits them in
-that order and stops at the first that does not succeed. On success it appends `buy` and `sell` records with both
+amounts and requires typing `YES` before each leg's submissions; testnet runs proceed without the prompt. A missing
+trustline is signed and submitted first, then the script quotes again for the swap. On success it appends `buy` and `sell` records with both
 swap hashes.
 
 For the Templar borrow route, run one full cycle (deposit and borrow, repay, withdraw) on mainnet:

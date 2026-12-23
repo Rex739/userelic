@@ -15,6 +15,13 @@
       "when": 1797528339214,
       "tag": "0001_flow_step_details",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797945884687,
+      "tag": "0002_users",
+      "breakpoints": true
     }
   ]
 }

@@ -106,33 +106,21 @@ test("existing authorized trustline returns the swap alone", async () => {
   assert.equal(b.expiresAt, new Date(NOW.getTime() + 30_000).toISOString());
 });
 
-test("missing trustline with Soroban swap returns two signings, trustline first", async () => {
+test("missing trustline: the build is the trustline alone and Soroswap is not asked to build yet", async () => {
   const s = await setup();
   const res = await build(s.app, { quoteId: s.quoteId, address: ADDR });
   assert.equal(res.statusCode, 200, res.body);
   const b = res.json();
-  assert.deepEqual(b.steps, ["change_trust", "swap"]);
-  assert.equal(b.signing.length, 2);
+  assert.deepEqual(b.steps, ["change_trust"]);
+  assert.equal(b.signing.length, 1);
   const trust = TransactionBuilder.fromXDR(b.signing[0].xdr, Networks.PUBLIC) as any;
-  const swap = TransactionBuilder.fromXDR(b.signing[1].xdr, Networks.PUBLIC) as any;
   assert.equal(trust.operations.length, 1);
   assert.equal(trust.operations[0].type, "changeTrust");
   assert.equal(trust.operations[0].line.code, "USDC");
   assert.equal(trust.operations[0].line.issuer, USDC_ISSUER);
-  assert.equal(swap.operations[0].type, "invokeHostFunction");
   assert.equal(trust.source, ADDR);
-  assert.equal(BigInt(swap.sequence), BigInt(trust.sequence) + 1n);
-});
-
-test("missing trustline with classic swap prepends changeTrust and adds 100 stroops", async () => {
-  const s = await setup({ swap: classicSwap });
-  const b = (await build(s.app, { quoteId: s.quoteId, address: ADDR })).json();
-  assert.deepEqual(b.steps, ["change_trust", "swap"]);
-  assert.equal(b.signing.length, 1);
-  const tx = TransactionBuilder.fromXDR(b.signing[0].xdr, Networks.PUBLIC) as any;
-  assert.deepEqual(tx.operations.map((o: any) => o.type), ["changeTrust", "payment"]);
-  assert.ok(Number(tx.fee) >= 300);
-  assert.equal(tx.sequence, "101");
+  assert.equal(BigInt(trust.sequence), BigInt(fx("horizon/account").sequence) + 1n);
+  assert.ok(!s.ff.calls.some((c) => c.url.includes("/quote/build")));
 });
 
 test("unknown quote is 404", async () => {
@@ -182,12 +170,12 @@ const USTRY = { assetId: `stellar:${new Asset("USTRY", USTRY_ISSUER).contractId(
 const ustryLine = { asset_type: "credit_alphanum12", asset_code: "USTRY", asset_issuer: USTRY_ISSUER, balance: "0.0000000", is_authorized: true };
 const withLines = (...lines: object[]) => ({ id: ADDR, sequence: "1", subentry_count: lines.length, balances: [...lines, { asset_type: "native", balance: "10.0000000" }] });
 
-test("buy of a classic asset without a trustline adds the changeTrust for that asset (Soroban swap: two signings)", async () => {
+test("buy of a classic asset without a trustline adds the changeTrust for that asset", async () => {
   const s = await setup({ quote: USTRY, account: withLines() });
   const res = await build(s.app, { quoteId: s.quoteId, address: ADDR });
   assert.equal(res.statusCode, 200, res.body);
   const b = res.json();
-  assert.deepEqual(b.steps, ["change_trust", "swap"]);
+  assert.deepEqual(b.steps, ["change_trust"]);
   const trust = TransactionBuilder.fromXDR(b.signing[0].xdr, Networks.PUBLIC) as any;
   assert.equal(trust.operations[0].line.code, "USTRY");
   assert.equal(trust.operations[0].line.issuer, USTRY_ISSUER);
@@ -221,7 +209,7 @@ test("quoting works without a Stellar client; build and submit need it (503)", a
   assert.equal(r.statusCode, 503);
 });
 
-test("the standalone trustline transaction of a two-signing build is recorded as kind change_trust", async () => {
+test("the standalone trustline transaction is recorded as kind change_trust", async () => {
   const s = await setup({ rpc: () => ({ jsonrpc: "2.0", id: 1, result: SUCCESS }) });
   const b = (await build(s.app, { quoteId: s.quoteId, address: ADDR })).json();
   const trust = TransactionBuilder.fromXDR(b.signing[0].xdr, Networks.PUBLIC);

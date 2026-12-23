@@ -1,13 +1,15 @@
 import { eq } from "drizzle-orm";
-import { Account, Asset, Operation, Transaction, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { Asset, Operation, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { quotes } from "../db/schema.ts";
-import { parseAmount } from "../amounts.ts";
+import { fromUnits, parseAmount } from "../amounts.ts";
 import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { assertAddress } from "../http.ts";
 import { registry } from "../registry/service.ts";
 import type { SoroswapClient, SoroswapQuote } from "../providers/soroswap.ts";
+import { classicTx } from "../stellar/classic.ts";
+import { SETUP_FEE_KIND, isSetupFeeTx, setupFeeDue, setupFeeOp } from "../funding/setup-fee.ts";
 import type { StellarClient, TxRecord } from "../stellar/client.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
 
@@ -37,13 +39,14 @@ export interface SigningRequest { kind: "stellar_tx"; xdr: string; networkPassph
 export interface BuildView {
   quoteId: string;
   signing: SigningRequest[];
-  steps: ("change_trust" | "swap")[];
+  steps: ("change_trust" | "setup_fee" | "swap")[];
+  /** Present when this build includes the one-off wallet setup fee. */
+  setupFee?: { amount: string; decimals: number };
   expiresAt: string;
 }
 export interface BalanceView { assetId: string; code: string; balance: string; decimals: number }
 export interface SubmitView { transaction: TxRecord; balances?: BalanceView[] }
 
-const EXTRA_OP_FEE = 100;
 
 export class SwapService {
   config: Config;
@@ -82,7 +85,8 @@ export class SwapService {
 
     // The asset received needs a trustline when it is a classic asset.
     const asset = await registry.get(db, row.assetId);
-    const out = row.side === "buy" ? asset : await registry.usdc(db, this.config);
+    const usdc = await registry.usdc(db, this.config);
+    const out = row.side === "buy" ? asset : usdc;
     let needTrust: Asset | undefined;
     if (out && out.kind === "classic" && out.issuer) {
       const line = account.balances.find((b) => b.assetId === out.id);
@@ -96,8 +100,36 @@ export class SwapService {
       }
     }
 
-    const built = await this.soroswap.build({ raw: row.raw } as SoroswapQuote, input.address);
     const passphrase = PASSPHRASE[this.config.network];
+    const view = (signing: SigningRequest[], steps: BuildView["steps"]): BuildView =>
+      ({ quoteId: row.id, signing, steps, expiresAt: row.expiresAt.toISOString() });
+    const sign = (tx: Transaction, description: string): SigningRequest =>
+      ({ kind: "stellar_tx", xdr: tx.toXDR(), networkPassphrase: passphrase, description });
+    // Soroswap refuses to build (428) until the receiving trustline exists on chain, so it is a step of its own: the
+    // client submits it, then quotes and builds again.
+    // The setup fee joins the trustline when both are needed, so it is one signature.
+    const fee = row.side === "buy" ? await setupFeeDue(db, this.config, stellar, input.address, usdc) : undefined;
+    if (fee !== undefined) {
+      const have = account.balances.find((b) => b.assetId === usdc!.id)?.balance ?? 0n;
+      const need = BigInt(row.amountIn) + fee;
+      // Checked before charging: never take the fee from a user who then cannot afford the purchase.
+      if (have < need)
+        throw badRequest("insufficient_balance", `this first purchase needs ${fromUnits(need, 7)} USDC, including a one-off ${fromUnits(fee, 7)} USDC wallet setup fee`,
+          { balance: have.toString(), required: need.toString(), setupFee: fee.toString(), decimals: 7 });
+    }
+    if (needTrust || fee !== undefined) {
+      const tx = classicTx(input.address, account.sequence, passphrase, [
+        ...(needTrust ? [Operation.changeTrust({ asset: needTrust })] : []),
+        ...(fee !== undefined ? [setupFeeOp(this.config, usdc!)] : []),
+      ]);
+      const what = [needTrust && `Add trustline for ${needTrust.code}`, fee !== undefined && `One-off wallet setup fee: ${fromUnits(fee, 7)} USDC`];
+      return {
+        ...view([sign(tx, what.filter(Boolean).join(". "))], [...(needTrust ? ["change_trust" as const] : []), ...(fee !== undefined ? ["setup_fee" as const] : [])]),
+        ...(fee !== undefined ? { setupFee: { amount: fee.toString(), decimals: 7 } } : {}),
+      };
+    }
+
+    const built = await this.soroswap.build({ raw: row.raw } as SoroswapQuote, input.address);
     let swapTx;
     try {
       swapTx = TransactionBuilder.fromXDR(built.xdr, passphrase);
@@ -111,40 +143,14 @@ export class SwapService {
       throw new AppError(502, "provider_unavailable", "soroswap returned a transaction for a different source account",
         { provider: "soroswap", reason: "source_mismatch" });
 
-    const view = (signing: SigningRequest[], steps: BuildView["steps"]): BuildView =>
-      ({ quoteId: row.id, signing, steps, expiresAt: row.expiresAt.toISOString() });
-    const sign = (tx: Transaction, description: string): SigningRequest =>
-      ({ kind: "stellar_tx", xdr: tx.toXDR(), networkPassphrase: passphrase, description });
-    if (!needTrust) return view([sign(swapTx, "Swap")], ["swap"]);
-
-    const trustOp = Operation.changeTrust({ asset: needTrust });
-    if (swapTx.operations[0]?.type === "invokeHostFunction") {
-      // Soroban transactions allow one operation: send the trustline first (using the swap's
-      // sequence number), then the swap one sequence number later.
-      const trustBuilder = new TransactionBuilder(new Account(swapTx.source, (BigInt(swapTx.sequence) - 1n).toString()), {
-        fee: String(EXTRA_OP_FEE), networkPassphrase: passphrase,
-        ...(swapTx.timeBounds ? { timebounds: swapTx.timeBounds } : {}),
-      }).addOperation(trustOp);
-      const trustTx = (swapTx.timeBounds ? trustBuilder : trustBuilder.setTimeout(300)).build();
-      const env = swapTx.toEnvelope();
-      (env.value as any).tx.seqNum = BigInt(swapTx.sequence) + 1n;
-      const next = new Transaction(env, passphrase);
-      return view([
-        sign(trustTx, `Add trustline for ${needTrust.code}`),
-        sign(next, "Swap"),
-      ], ["change_trust", "swap"]);
-    }
-    // Classic transaction: prepend the op, keeping total fee plus the extra op's base fee.
-    const n = swapTx.operations.length + 1;
-    const merged = TransactionBuilder.cloneFrom(swapTx, { fee: String(Math.ceil((Number(swapTx.fee) + EXTRA_OP_FEE) / n)) })
-      .addOperationAt(trustOp, 0).build();
-    return view([sign(merged, `Add trustline for ${needTrust.code} and swap`)], ["change_trust", "swap"]);
+    return view([sign(swapTx, "Swap")], ["swap"]);
   }
 
-  /** The standalone trustline transaction of a two-signing build is recorded as change_trust; everything else is the swap. */
-  private kindOf(signedXdr: string): "swap" | "change_trust" {
+  /** The setup fee and the standalone trustline are recorded as such; everything else is the swap. */
+  private async kindOf(db: Db, signedXdr: string): Promise<"swap" | "change_trust" | "setup_fee"> {
     try {
       const tx = TransactionBuilder.fromXDR(signedXdr, PASSPHRASE[this.config.network]);
+      if (tx instanceof Transaction && isSetupFeeTx(tx, this.config, await registry.usdc(db, this.config))) return SETUP_FEE_KIND;
       if (tx instanceof Transaction && tx.operations.length === 1 && tx.operations[0]!.type === "changeTrust") return "change_trust";
     } catch { /* submitSigned rejects a malformed envelope with the proper error */ }
     return "swap";
@@ -155,7 +161,7 @@ export class SwapService {
     const stellar = this.requireStellar();
     const row = await this.getQuote(db, input.quoteId);
     const transaction = await stellar.submitSigned(db, {
-      xdr: input.signedXdr, address: input.address, kind: this.kindOf(input.signedXdr), quoteId: row.id,
+      xdr: input.signedXdr, address: input.address, kind: await this.kindOf(db, input.signedXdr), quoteId: row.id,
     });
     if (transaction.status !== "succeeded") return { transaction };
     try {

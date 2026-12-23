@@ -41,6 +41,8 @@ export function usdcAssetId(config: Pick<Config, "network" | "usdcTestnetContrac
 }
 
 export const ETHERFUSE_ISSUER = "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC";
+/** Circle's USDC issuer on testnet; a USDC_TESTNET_CONTRACT derived from it is a classic asset that needs a trustline. */
+export const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 const USDC_ISSUER = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
 
 const soroban = (code: string, contractId: string, decimals: number, provider: string, exposure: string, borrow: boolean, notes = ""): SeedAsset => ({
@@ -84,6 +86,11 @@ export function seedFor(network: Network, usdcTestnetContract?: string): SeedAss
   if (network === "mainnet") return SEED_ASSETS;
   if (!usdcTestnetContract || !StrKey.isValidContract(usdcTestnetContract))
     throw new Error("USDC_TESTNET_CONTRACT (valid C... contract id of the Circle testnet USDC SAC) is required when NETWORK=testnet");
+  if (usdcTestnetContract === sacAddress("USDC", TESTNET_USDC_ISSUER, "testnet"))
+    return [{
+      ...classic("USDC", TESTNET_USDC_ISSUER, "Circle", "USD stablecoin", false),
+      id: `stellar:${usdcTestnetContract}`, contractId: usdcTestnetContract,
+    }];
   return [{
     ...soroban("USDC", usdcTestnetContract, 7, "Circle", "USD stablecoin", false),
     issuer: null,

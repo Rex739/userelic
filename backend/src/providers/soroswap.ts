@@ -16,7 +16,8 @@ export interface SoroswapQuote {
   platformFeeBps?: number;
 }
 
-const PROTOCOLS = ["soroswap", "phoenix", "aqua", "sdex"];
+// Must match GET /protocols: one unknown venue makes Soroswap reject the whole quote.
+const PROTOCOLS = ["soroswap", "aqua", "sushi", "comet", "curve", "sdex"];
 
 function toBig(v: unknown, field: string): bigint {
   if ((typeof v === "string" && /^[0-9]+$/.test(v)) || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0))

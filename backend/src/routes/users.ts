@@ -1,0 +1,83 @@
+import { Type } from "@sinclair/typebox";
+import { Asset, Operation, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+import { eq } from "drizzle-orm";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Deps } from "../app.ts";
+import { users } from "../db/schema.ts";
+import { AppError, badRequest, conflict, notFound } from "../errors.ts";
+import { setupFeeView } from "../funding/setup-fee.ts";
+import { registry } from "../registry/service.ts";
+import { UsdcSetupResponse, UsdcSubmitResponse, UserResponse, responses } from "../schemas.ts";
+import { classicTx } from "../stellar/classic.ts";
+import { PASSPHRASE } from "../stellar/client.ts";
+
+const SubmitBody = Type.Object({ signedXdr: Type.String({ minLength: 1 }) });
+
+export function userRoutes(app: FastifyInstance, deps: Deps) {
+  // active: open on the network; activating: the worker will open it shortly; unfunded: no funder key configured.
+  const status = (u: typeof users.$inferSelect) =>
+    u.fundedAt ? "active" : deps.config.funderSecretKey ? "activating" : "unfunded";
+  const view = async (u: typeof users.$inferSelect) => ({
+    userId: u.id, wallet: { id: u.walletId, address: u.address, status: status(u) },
+    setupFee: await setupFeeView(deps.db, deps.config, u), createdAt: u.createdAt.toISOString(),
+  });
+
+  const session = async (req: FastifyRequest) => {
+    const { privy } = deps.clients;
+    if (!privy) throw new AppError(503, "provider_not_configured", "privy is not configured");
+    return { privy, privyUserId: await privy.authenticate(req.headers.authorization, deps.now()) };
+  };
+  const find = async (privyUserId: string) =>
+    (await deps.db.select().from(users).where(eq(users.privyUserId, privyUserId)))[0];
+
+  app.get("/v1/me", { schema: { response: responses(UserResponse) } }, async (req) => {
+    const user = await find((await session(req)).privyUserId);
+    if (!user) throw notFound("user_not_found", "no wallet yet; call POST /v1/me/wallet");
+    return view(user);
+  });
+
+  // Sign-up. Safe to call on every login: it creates the wallet once and returns the same one afterwards.
+  app.post("/v1/me/wallet", { schema: { response: responses(UserResponse) } }, async (req) => {
+    const { privy, privyUserId } = await session(req);
+    const existing = await find(privyUserId);
+    if (existing) return view(existing);
+    const wallet = await privy.ensureWallet(privyUserId);
+    // A concurrent sign-up may have stored the same wallet first; either way the stored row is the answer.
+    await deps.db.insert(users).values({ privyUserId, walletId: wallet.id, address: wallet.address })
+      .onConflictDoNothing({ target: users.privyUserId });
+    return view((await find(privyUserId))!);
+  });
+
+  // USDC setup: a Stellar account cannot receive USDC until its owner has signed a trustline for it.
+  const usdcSetup = async (req: FastifyRequest) => {
+    const user = await find((await session(req)).privyUserId);
+    if (!user) throw notFound("user_not_found", "no wallet yet; call POST /v1/me/wallet");
+    const { stellar } = deps.clients;
+    if (!stellar) throw new AppError(503, "provider_not_configured", "stellar client is not configured");
+    const usdc = await registry.usdc(deps.db, deps.config);
+    if (!usdc?.issuer) throw badRequest("usdc_unavailable", "no classic USDC asset in the registry for this network");
+    return { user, stellar, usdc: { id: usdc.id, asset: new Asset(usdc.code, usdc.issuer) }, passphrase: PASSPHRASE[deps.config.network] };
+  };
+
+  app.post("/v1/me/wallet/usdc", { schema: { response: responses(UsdcSetupResponse) } }, async (req) => {
+    const { user, stellar, usdc, passphrase } = await usdcSetup(req);
+    const account = await stellar.getAccount(user.address);
+    if (!account.exists) throw conflict("wallet_not_active", "the wallet is not open on the network yet; poll GET /v1/me");
+    if (account.balances.some((b) => b.assetId === usdc.id)) return { ready: true, signing: [] };
+    const tx = classicTx(user.address, account.sequence, passphrase, [Operation.changeTrust({ asset: usdc.asset })]);
+    return { ready: false, signing: [{ kind: "stellar_tx", xdr: tx.toXDR(), networkPassphrase: passphrase, description: "Allow this wallet to hold USDC" }] };
+  });
+
+  app.post("/v1/me/wallet/usdc/submit", { schema: { body: SubmitBody, response: responses(UsdcSubmitResponse) } }, async (req) => {
+    const { user, stellar, usdc, passphrase } = await usdcSetup(req);
+    const { signedXdr } = req.body as { signedXdr: string };
+    let op;
+    try {
+      const tx = TransactionBuilder.fromXDR(signedXdr, passphrase);
+      op = tx instanceof Transaction && tx.operations.length === 1 ? tx.operations[0] : undefined;
+    } catch { throw badRequest("invalid_xdr", "could not parse transaction envelope"); }
+    if (op?.type !== "changeTrust" || !(op.line instanceof Asset) || !op.line.equals(usdc.asset))
+      throw badRequest("unexpected_transaction", "expected the signed USDC setup transaction");
+    return { transaction: await stellar.submitSigned(deps.db, { xdr: signedXdr, address: user.address, kind: "change_trust" }) };
+  });
+}

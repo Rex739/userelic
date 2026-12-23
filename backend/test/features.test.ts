@@ -31,7 +31,7 @@ test("CORS: preflight is answered for any origin by default, and errors carry th
   const p = await app.inject(preflight);
   assert.equal(p.statusCode, 204);
   assert.equal(p.headers["access-control-allow-origin"], "*");
-  assert.equal(p.headers["access-control-allow-headers"], "content-type");
+  assert.equal(p.headers["access-control-allow-headers"], "authorization, content-type");
   const bad = await app.inject({ method: "POST", url: "/v1/swap/quote", payload: {}, headers: { origin: ORIGIN } });
   assert.equal(bad.statusCode, 400);
   assert.equal(bad.headers["access-control-allow-origin"], "*");

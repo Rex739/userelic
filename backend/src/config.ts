@@ -1,4 +1,5 @@
 import { StrKey } from "@stellar/stellar-sdk";
+import { toUnits } from "./amounts.ts";
 
 export type Network = "mainnet" | "testnet";
 
@@ -22,6 +23,19 @@ export interface Config {
   corsOrigins: string[];
   /** Postgres pool size (DB_POOL_MAX, default 20). Flow advance/sign hold one connection for their whole locked step. */
   dbPoolMax: number;
+  /** Privy app id and secret (both or neither): login tokens and user-owned wallet creation. */
+  privyAppId?: string;
+  privyAppSecret?: string;
+  /** Secret key of the platform account that opens new users' Stellar accounts. Unset = accounts are not funded. */
+  funderSecretKey?: string;
+  /** Starting balance per new account, in stroops (ACCOUNT_FUNDING_XLM, default 2.5 XLM). */
+  accountFundingStroops: bigint;
+  /** Most accounts funded in any 24 hours (ACCOUNT_FUNDING_DAILY_LIMIT, default 50): caps the cost of fake sign-ups. */
+  accountFundingDailyLimit: number;
+  /** Platform account (G..., with a USDC trustline) that receives the one-off wallet setup fee. Unset = no fee. */
+  setupFeeAddress?: string;
+  /** Setup fee in USDC base units (SETUP_FEE_USDC, default 0.30), charged before a platform-funded user's first buy. */
+  setupFeeUnits: bigint;
   /** Contract id of the Circle testnet USDC SAC (USDC_TESTNET_CONTRACT); required when NETWORK=testnet. */
   usdcTestnetContract?: string;
 }
@@ -66,6 +80,19 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ConfigError("PORT is invalid");
   const dbPoolMax = env.DB_POOL_MAX ? Number(env.DB_POOL_MAX) : 20;
   if (!Number.isInteger(dbPoolMax) || dbPoolMax < 1 || dbPoolMax > 1000) throw new ConfigError("DB_POOL_MAX is invalid");
+  if (!env.PRIVY_APP_ID !== !env.PRIVY_APP_SECRET)
+    throw new ConfigError("PRIVY_APP_ID and PRIVY_APP_SECRET must be set together");
+  if (env.FUNDER_SECRET_KEY && !StrKey.isValidEd25519SecretSeed(env.FUNDER_SECRET_KEY))
+    throw new ConfigError("FUNDER_SECRET_KEY is not a Stellar secret key (S...)"); // never echo the value
+  const fundingXlm = env.ACCOUNT_FUNDING_XLM || "2.5";
+  if (!/^\d{1,2}(\.\d{1,7})?$/.test(fundingXlm) || Number(fundingXlm) < 1 || Number(fundingXlm) > 10)
+    throw new ConfigError("ACCOUNT_FUNDING_XLM must be between 1 and 10");
+  const fundingLimit = Number(env.ACCOUNT_FUNDING_DAILY_LIMIT || 50);
+  if (!Number.isInteger(fundingLimit) || fundingLimit < 0) throw new ConfigError("ACCOUNT_FUNDING_DAILY_LIMIT is invalid");
+  if (env.SETUP_FEE_ADDRESS && !StrKey.isValidEd25519PublicKey(env.SETUP_FEE_ADDRESS))
+    throw new ConfigError("SETUP_FEE_ADDRESS is not a Stellar account (G...)");
+  const setupFee = env.SETUP_FEE_USDC || "0.30";
+  if (!/^\d(\.\d{1,7})?$/.test(setupFee) || Number(setupFee) > 5) throw new ConfigError("SETUP_FEE_USDC must be between 0 and 5");
   const d = DEFAULTS[network];
   return {
     network,
@@ -82,6 +109,13 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     trustProxy: /^(1|true)$/i.test(env.TRUST_PROXY ?? ""),
     corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
     dbPoolMax,
+    privyAppId: env.PRIVY_APP_ID || undefined,
+    privyAppSecret: env.PRIVY_APP_SECRET || undefined,
+    funderSecretKey: env.FUNDER_SECRET_KEY || undefined,
+    accountFundingStroops: toUnits(fundingXlm, 7),
+    accountFundingDailyLimit: fundingLimit,
+    setupFeeAddress: env.SETUP_FEE_ADDRESS || undefined,
+    setupFeeUnits: toUnits(setupFee, 7),
     usdcTestnetContract: env.USDC_TESTNET_CONTRACT || undefined,
   };
 }

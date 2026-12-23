@@ -18,6 +18,7 @@
     "@stellar/stellar-sdk": "17.5.0",
     "drizzle-orm": "0.45.4",
     "fastify": "5.12.10",
+    "jose": "6.3.1",
     "postgres": "4.3.0"
   },
   "devDependencies": {

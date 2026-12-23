@@ -14,11 +14,13 @@ import { liquidityRoutes } from "./routes/liquidity.ts";
 import { lendingRoutes } from "./routes/lending.ts";
 import { flowRoutes } from "./routes/flows.ts";
 import { swapRoutes } from "./routes/swap.ts";
+import { userRoutes } from "./routes/users.ts";
 import type { BorrowQuoteSource } from "./liquidity/compare.ts";
 import type { PositionsSource } from "./portfolio/service.ts";
 import type { PriceSource } from "./valuation/service.ts";
 import { StellarClient } from "./stellar/client.ts";
 import { SoroswapClient } from "./providers/soroswap.ts";
+import { PrivyClient } from "./providers/privy.ts";
 import { BlendDiscovery } from "./providers/blend.ts";
 import { TemplarClient, TemplarPositionsSource } from "./providers/templar.ts";
 
@@ -27,6 +29,7 @@ export interface Clients {
   soroswap?: SoroswapClient;
   templar?: TemplarClient;
   blend?: BlendDiscovery;
+  privy?: PrivyClient;
   prices?: PriceSource; // createClients wires the Templar implementations on mainnet when a key is configured
   positions?: PositionsSource;
   borrow?: BorrowQuoteSource;
@@ -55,6 +58,8 @@ export function createClients(config: Config, fetchFn: FetchLike, db: Db): Clien
     clients.prices = templar;
     if (config.templarApiKey) Object.assign(clients, { templar, borrow: templar, positions: new TemplarPositionsSource(templar) });
   }
+  if (config.privyAppId && config.privyAppSecret)
+    clients.privy = new PrivyClient(config.privyAppId, config.privyAppSecret, fetchFn);
   if (config.blendPools.length) clients.blend = new BlendDiscovery(config, stellar, db);
   return clients;
 }
@@ -134,6 +139,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.register(async (scope) => {
     scope.get("/v1/openapi.json", { schema: { hide: true } }, async () => app.swagger());
     healthRoutes(scope, deps);
+    userRoutes(scope, deps);
     assetRoutes(scope, deps);
     swapRoutes(scope, deps);
     portfolioRoutes(scope, deps);

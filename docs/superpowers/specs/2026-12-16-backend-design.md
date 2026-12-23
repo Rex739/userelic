@@ -33,7 +33,8 @@ proven is shown as unavailable rather than faked.
 
 - Custody. The backend never holds, receives or derives user keys, and never signs for users.
 - A lending protocol of our own, or a new token.
-- User accounts or logins. A user is identified by the Stellar address they present.
+- Logins of our own. Privy handles login. *(Changed 2026-12-22: sign-up creates the user's wallet in the backend, see
+  9.4. Every other route still identifies a user by the Stellar address they present.)*
 - KYC. Issuer and jurisdiction eligibility is shown, not enforced, except where a venue enforces it.
 - The frontend.
 
@@ -144,6 +145,9 @@ alongside. Every response that leads to an action carries: `provider`, `network`
 
 | Method and path | Purpose |
 |---|---|
+| `POST /v1/me/wallet` | Sign up: create the logged-in user's one Stellar wallet, or return it |
+| `POST /v1/me/wallet/usdc`, `/usdc/submit` | One-off trustline so the wallet can receive USDC |
+| `GET /v1/me` | The logged-in user and their wallet |
 | `GET /v1/assets` | Registry with capabilities and availability per route |
 | `GET /v1/portfolio/:address` | Balances, positions, valuation, open flows |
 | `GET /v1/transactions/:address` | Activity with hashes and confirmed status |
@@ -199,6 +203,21 @@ Environment variables only (`.env` locally, never committed): database URL, netw
 or `testnet`), RPC and Horizon URLs, Soroswap key, Templar key. The server refuses to start on
 mainnet without explicit `NETWORK=mainnet`.
 
+### 9.4 Sign-up and wallets (added 2026-12-22)
+Wallets are created only by the backend, so sign-ups are recorded in one place and each user has exactly one wallet.
+
+- The frontend logs in with Privy and calls `POST /v1/me/wallet` with the Privy access token as a bearer token.
+- The backend verifies the token and creates a Stellar wallet through Privy's API, **owned by the user** and with no
+  additional signer. The backend cannot sign with it, so the no-custody rule in section 3 stands.
+- One wallet per Privy user, enforced twice: unique columns in `users`, and Privy's app-wide unique `external_id`.
+- Rejected: wallets controlled by a backend key (custody; a backend breach could drain every wallet), and wallets
+  created in the browser (sign-ups and uniqueness could not be enforced in one place).
+- The platform opens each account with its own XLM (2.5 by default, capped per day) from a dedicated funder key. That
+  key is the platform's, not a user's. Chosen over sponsored reserves, which keep the XLM ours but need a user signature
+  at sign-up and a platform-paid fee on every later transaction.
+- The cost is recovered by a one-off USDC setup fee (0.30 by default) that the user signs before their first buy. It is
+  charged at the first buy, not at the deposit, because the backend cannot take money from a user's wallet.
+
 ## 10. Calls made by the designer (check these)
 
 - Backend in `backend/` of the shared repo, with its own `package.json`.
@@ -208,7 +227,7 @@ mainnet without explicit `NETWORK=mainnet`.
 - No user authentication: the API is public, rate limited per IP, and only ever returns data that
   is public on chain or payloads the user must sign themselves.
 - Transactions are submitted by the backend (not the frontend) so every hash is recorded.
-- Swap build adds a `changeTrust` operation when the wallet lacks a trustline. If the asset's issuer
+- Swap build returns a `changeTrust` transaction on its own when the wallet lacks a trustline; the client then quotes again. If the asset's issuer
   requires authorisation (`AUTH_REQUIRED`) and the wallet is not authorised, buy is refused with
   `error.code = "issuer_authorization_required"` and the asset's buy route shows as unavailable for
   that wallet.

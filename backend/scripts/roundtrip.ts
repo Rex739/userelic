@@ -39,9 +39,9 @@ export interface Signing { xdr: string; description: string; networkPassphrase: 
 export interface SubmitOut { transaction: { hash: string; status: string }; balances?: unknown }
 
 /**
- * Every transaction of a build, in order (e.g. a trustline, then the swap one sequence number later): collect all
+ * Every transaction of a build, in order (a trustline or a swap): collect all
  * signatures first, confirm once, then submit each and stop at the first that does not succeed. Returns the last
- * submission (the swap), whose hash is the leg's evidence.
+ * submission, whose hash is the leg's evidence.
  */
 export async function signAndSubmit(signing: Signing[], io: {
   sign: (req: Signing, i: number, n: number) => Promise<string>;
@@ -70,7 +70,7 @@ async function main() {
     const usdc = (await api("GET", "/v1/assets")).assets.find((a: any) => a.code === "USDC");
     if (!usdc) throw new Error("server has no USDC asset");
 
-    const leg = async (side: "buy" | "sell", amount: string) => {
+    const leg = async (side: "buy" | "sell", amount: string): Promise<{ hash: string; quote: any; balances?: { assetId: string; balance: string }[] }> => {
       const quote = await api("POST", "/v1/swap/quote", { assetId: args.asset, side, amount, address: args.address });
       console.log(`\n${side.toUpperCase()} on ${network}: pay ${quote.amountIn} (${quote.decimalsIn} decimals), receive about ${quote.amountOut}, ` +
         `min ${quote.minOut}, price impact ${quote.priceImpactPct}%, risk ${quote.risk.level}`);
@@ -83,6 +83,11 @@ async function main() {
         confirm: async (n) => network !== "mainnet" || confirmYes(term.ask, n),
         submit: (signedXdr) => api("POST", "/v1/swap/submit", { quoteId: quote.quoteId, address: args.address, signedXdr }),
       });
+      // A missing trustline and the setup fee come first; once done, quote and build again to get the swap.
+      if (!built.steps.includes("swap")) {
+        console.log(`${built.steps.join(" and ")} confirmed: ${out.transaction.hash}; getting a fresh quote for the swap`);
+        return leg(side, amount);
+      }
       console.log(`${side} confirmed: ${out.transaction.hash}`);
       return { hash: out.transaction.hash as string, quote, balances: out.balances as { assetId: string; balance: string }[] | undefined };
     };

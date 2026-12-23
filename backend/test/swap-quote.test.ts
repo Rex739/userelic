@@ -48,7 +48,7 @@ test("buy quote maps fixture, sends bearer + string amount, stores row", async (
   assert.equal(body.assetOut, JAAA.slice(8));
   assert.equal(body.tradeType, "EXACT_IN");
   assert.equal(body.slippageBps, 100);
-  assert.deepEqual(body.protocols, ["soroswap", "phoenix", "aqua", "sdex"]);
+  assert.deepEqual(body.protocols, ["soroswap", "aqua", "sushi", "comet", "curve", "sdex"]);
 });
 
 test("sell swaps assets, accepts numeric provider amounts, row persisted", async () => {

@@ -23,6 +23,19 @@ export const assets = pgTable("assets", {
   updatedAt: updatedAt(),
 });
 
+/** One row per sign-up, written once the wallet exists. The unique columns enforce one wallet per Privy user. */
+export const users = pgTable("users", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  privyUserId: text("privy_user_id").notNull().unique(), // did:privy:...
+  walletId: text("wallet_id").notNull().unique(), // Privy wallet id
+  address: text("address").notNull().unique(), // Stellar G...
+  // Platform-paid account opening (funding/service.ts). Hash without fundedAt = sent, outcome not yet known.
+  fundingHash: text("funding_hash"),
+  fundingStroops: text("funding_stroops"), // what the platform paid; "0" when the account was already open
+  fundedAt: timestamp("funded_at", { withTimezone: true }),
+  createdAt: createdAt(),
+});
+
 export const quotes = pgTable("quotes", {
   id: uuid("id").primaryKey().defaultRandom(),
   provider: text("provider").notNull(),

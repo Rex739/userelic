@@ -55,6 +55,9 @@ export const testConfig: Config = {
   trustProxy: false,
   corsOrigins: ["*"],
   dbPoolMax: 20,
+  accountFundingStroops: 25_000_000n,
+  accountFundingDailyLimit: 50,
+  setupFeeUnits: 3_000_000n,
   usdcTestnetContract: TEST_USDC_CONTRACT,
 };
 

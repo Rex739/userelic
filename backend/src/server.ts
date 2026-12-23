@@ -5,6 +5,7 @@ import { verifyRegistry } from "./registry/verify.ts";
 import { createDb, runMigrations } from "./db/client.ts";
 import { FlowEngine } from "./flows/engine.ts";
 import { startWorker } from "./flows/worker.ts";
+import { AccountFunder } from "./funding/service.ts";
 
 const config = loadConfig(process.env);
 await runMigrations(config.databaseUrl);
@@ -17,7 +18,10 @@ const app = buildApp({ config, db, logger: true, fetch, now, clients });
 const checked = await verifyRegistry(db, clients.stellar!, config.network, (msg, err) => app.log.warn({ err }, msg));
 app.log.info({ verified: checked.verified.length, unreadable: checked.unreadable }, "asset registry checked against the chain");
 const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
-const worker = startWorker({ db, engine, now, log: (msg, err) => app.log.warn({ err }, msg) });
+const funder = config.funderSecretKey
+  ? new AccountFunder(config, config.funderSecretKey, clients.stellar!, now, (msg, detail) => app.log.warn({ detail }, msg)) : undefined;
+if (funder) app.log.info({ funder: funder.address, dailyLimit: config.accountFundingDailyLimit }, "new accounts are funded by the platform");
+const worker = startWorker({ db, engine, funder, now, log: (msg, err) => app.log.warn({ err }, msg) });
 app.addHook("onClose", () => worker.stop());
 
 // Graceful shutdown: stop accepting requests, let in-flight ones finish, stop the worker (onClose), then exit.

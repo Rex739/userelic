@@ -27,6 +27,11 @@ export const HealthResponse = open({
   ok: Type.Boolean(), network: Type.String(), providers: Type.Record(Type.String(), ProviderHealth),
 });
 
+export const UserResponse = open({
+  userId: Type.String(), wallet: open({ id: Type.String(), address: Type.String(), status: Type.String() }), createdAt: Type.String(),
+  setupFee: open({ amount: Type.String(), decimals: Type.Integer(), status: Type.String() }),
+});
+
 export const AssetsResponse = open({
   assets: Type.Array(open({ id: Type.String(), code: Type.String(), decimals: Type.Integer(), minBuy: nullable(Type.String()), notes: Type.String() })),
 });
@@ -42,6 +47,11 @@ export const BuildResponse = open({
   quoteId: Type.String(),
   signing: Type.Array(open({ kind: Type.String(), xdr: Type.String(), networkPassphrase: Type.String(), description: Type.String() })),
   steps: Type.Array(Type.String()), expiresAt: Type.String(),
+  setupFee: Type.Optional(open({ amount: Type.String(), decimals: Type.Integer() })),
+});
+export const UsdcSetupResponse = open({
+  ready: Type.Boolean(),
+  signing: Type.Array(open({ kind: Type.String(), xdr: Type.String(), networkPassphrase: Type.String(), description: Type.String() })),
 });
 const TxRecord = open({ id: Type.String(), hash: Type.String(), status: Type.String() });
 export const SubmitResponse = open({ transaction: TxRecord, balances: Type.Optional(Type.Array(open({}))) });
@@ -71,3 +81,5 @@ export const AccountResponse = open({ accountId: Type.String(), exists: Type.Boo
 export const FlowResponse = open({
   id: Type.String(), type: Type.String(), status: Type.String(), currentStep: Type.Integer(), steps: Type.Array(open({})),
 });
+
+export const UsdcSubmitResponse = open({ transaction: TxRecord });
