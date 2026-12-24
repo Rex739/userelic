@@ -7,11 +7,18 @@ import { users } from "../db/schema.ts";
 import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { setupFeeView } from "../funding/setup-fee.ts";
 import { registry } from "../registry/service.ts";
-import { UsdcSetupResponse, UsdcSubmitResponse, UserResponse, responses } from "../schemas.ts";
+import { UsdcSetupResponse, UserResponse, WalletSubmitResponse, WithdrawResponse, responses } from "../schemas.ts";
 import { classicTx } from "../stellar/classic.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
+import { buildWithdrawal, submitWithdrawal } from "../wallet/withdraw.ts";
+import type { WithdrawInput } from "../wallet/withdraw.ts";
 
 const SubmitBody = Type.Object({ signedXdr: Type.String({ minLength: 1 }) });
+// Amount, address and memo are validated by buildWithdrawal, which gives each its own error code.
+const WithdrawBody = Type.Object({
+  assetId: Type.String(), amount: Type.String(), destination: Type.String(),
+  memo: Type.Optional(Type.Object({ type: Type.Union([Type.Literal("text"), Type.Literal("id")]), value: Type.String() })),
+});
 
 export function userRoutes(app: FastifyInstance, deps: Deps) {
   // active: open on the network; activating: the worker will open it shortly; unfunded: no funder key configured.
@@ -48,12 +55,18 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
     return view((await find(privyUserId))!);
   });
 
-  // USDC setup: a Stellar account cannot receive USDC until its owner has signed a trustline for it.
-  const usdcSetup = async (req: FastifyRequest) => {
+  /** The signed-in user together with what is needed to build and submit their Stellar transactions. */
+  const walletOwner = async (req: FastifyRequest) => {
     const user = await find((await session(req)).privyUserId);
     if (!user) throw notFound("user_not_found", "no wallet yet; call POST /v1/me/wallet");
     const { stellar } = deps.clients;
     if (!stellar) throw new AppError(503, "provider_not_configured", "stellar client is not configured");
+    return { user, stellar };
+  };
+
+  // USDC setup: a Stellar account cannot receive USDC until its owner has signed a trustline for it.
+  const usdcSetup = async (req: FastifyRequest) => {
+    const { user, stellar } = await walletOwner(req);
     const usdc = await registry.usdc(deps.db, deps.config);
     if (!usdc?.issuer) throw badRequest("usdc_unavailable", "no classic USDC asset in the registry for this network");
     return { user, stellar, usdc: { id: usdc.id, asset: new Asset(usdc.code, usdc.issuer) }, passphrase: PASSPHRASE[deps.config.network] };
@@ -68,7 +81,7 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
     return { ready: false, signing: [{ kind: "stellar_tx", xdr: tx.toXDR(), networkPassphrase: passphrase, description: "Allow this wallet to hold USDC" }] };
   });
 
-  app.post("/v1/me/wallet/usdc/submit", { schema: { body: SubmitBody, response: responses(UsdcSubmitResponse) } }, async (req) => {
+  app.post("/v1/me/wallet/usdc/submit", { schema: { body: SubmitBody, response: responses(WalletSubmitResponse) } }, async (req) => {
     const { user, stellar, usdc, passphrase } = await usdcSetup(req);
     const { signedXdr } = req.body as { signedXdr: string };
     let op;
@@ -79,5 +92,15 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
     if (op?.type !== "changeTrust" || !(op.line instanceof Asset) || !op.line.equals(usdc.asset))
       throw badRequest("unexpected_transaction", "expected the signed USDC setup transaction");
     return { transaction: await stellar.submitSigned(deps.db, { xdr: signedXdr, address: user.address, kind: "change_trust" }) };
+  });
+
+  app.post("/v1/me/wallet/withdraw", { schema: { body: WithdrawBody, response: responses(WithdrawResponse) } }, async (req) => {
+    const { user, stellar } = await walletOwner(req);
+    return { signing: [await buildWithdrawal(deps.db, deps.config, stellar, user.address, req.body as WithdrawInput)] };
+  });
+
+  app.post("/v1/me/wallet/withdraw/submit", { schema: { body: SubmitBody, response: responses(WalletSubmitResponse) } }, async (req) => {
+    const { user, stellar } = await walletOwner(req);
+    return { transaction: await submitWithdrawal(deps.db, deps.config, stellar, user.address, (req.body as { signedXdr: string }).signedXdr) };
   });
 }

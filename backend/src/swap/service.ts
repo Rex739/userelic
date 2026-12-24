@@ -7,6 +7,7 @@ import { fromUnits, parseAmount } from "../amounts.ts";
 import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { assertAddress } from "../http.ts";
 import { registry } from "../registry/service.ts";
+import type { Asset as RegistryAsset } from "../registry/service.ts";
 import type { SoroswapClient, SoroswapQuote } from "../providers/soroswap.ts";
 import { classicTx } from "../stellar/classic.ts";
 import { SETUP_FEE_KIND, isSetupFeeTx, setupFeeDue, setupFeeOp } from "../funding/setup-fee.ts";
@@ -180,6 +181,20 @@ export class SwapService {
     }
   }
 
+  /**
+   * Soroswap's impact figure, except for trades through Stellar's own exchange (sdex): there it grows with the amount
+   * even when the price does not (seen 2026-12-23: 3015% on $500 at an unchanged rate). For those we compare the quote
+   * with the rate for one unit.
+   */
+  private async priceImpact(q: SoroswapQuote, from: RegistryAsset, to: RegistryAsset): Promise<string> {
+    if (!q.route.some((r) => r.protocol === "sdex") || !from.issuer || !to.issuer) return q.priceImpactPct;
+    const unit = 10n ** BigInt(from.decimals);
+    const fair = q.amountIn * await this.requireStellar().unitRate({ code: from.code, issuer: from.issuer }, { code: to.code, issuer: to.issuer });
+    const lost = fair - q.amountOut * unit;
+    const bps = lost > 0n ? (lost * 10_000n) / fair : 0n;
+    return `${bps / 100n}.${String(bps % 100n).padStart(2, "0")}`;
+  }
+
   async quote(db: Db, input: { assetId: string; side: "buy" | "sell"; amount: string; address?: string }): Promise<QuoteView> {
     // Validate everything locally before touching a provider.
     const amount = parseAmount(input.amount);
@@ -195,7 +210,8 @@ export class SwapService {
       assetIn: inAsset.contractId, assetOut: outAsset.contractId, amount, slippageBps: SLIPPAGE_BPS,
     });
 
-    const impact = Number(q.priceImpactPct);
+    const priceImpactPct = await this.priceImpact(q, inAsset, outAsset);
+    const impact = Number(priceImpactPct);
     const reasons: string[] = [];
     let level: "low" | "medium" | "high" = "low";
     // A non-numeric impact means we cannot bound the price: treat it as the worst case.
@@ -208,14 +224,14 @@ export class SwapService {
     const [row] = await db.insert(quotes).values({
       provider: "soroswap", side: input.side, assetId: asset.id,
       amountIn: q.amountIn.toString(), amountOut: q.amountOut.toString(), minOut: q.minOut.toString(),
-      priceImpactPct: q.priceImpactPct, fees, raw: q.raw as object, expiresAt,
+      priceImpactPct, fees, raw: q.raw as object, expiresAt,
     }).returning({ id: quotes.id });
 
     return {
       quoteId: row.id, provider: "soroswap", network: this.config.network, assetId: asset.id, side: input.side,
       amountIn: q.amountIn.toString(), amountOut: q.amountOut.toString(), minOut: q.minOut.toString(),
       decimalsIn: inAsset.decimals, decimalsOut: outAsset.decimals,
-      priceImpactPct: q.priceImpactPct, fees, route: q.route, risk: { level, reasons },
+      priceImpactPct, fees, route: q.route, risk: { level, reasons },
       expiresAt: expiresAt.toISOString(), status: "quoted",
     };
   }

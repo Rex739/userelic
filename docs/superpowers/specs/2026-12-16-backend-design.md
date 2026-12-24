@@ -147,6 +147,7 @@ alongside. Every response that leads to an action carries: `provider`, `network`
 |---|---|
 | `POST /v1/me/wallet` | Sign up: create the logged-in user's one Stellar wallet, or return it |
 | `POST /v1/me/wallet/usdc`, `/usdc/submit` | One-off trustline so the wallet can receive USDC |
+| `POST /v1/me/wallet/withdraw`, `/withdraw/submit` | Send a classic asset out of the user's wallet |
 | `GET /v1/me` | The logged-in user and their wallet |
 | `GET /v1/assets` | Registry with capabilities and availability per route |
 | `GET /v1/portfolio/:address` | Balances, positions, valuation, open flows |

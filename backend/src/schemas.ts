@@ -36,6 +36,8 @@ export const AssetsResponse = open({
   assets: Type.Array(open({ id: Type.String(), code: Type.String(), decimals: Type.Integer(), minBuy: nullable(Type.String()), notes: Type.String() })),
 });
 
+const SigningRequests = Type.Array(open({ kind: Type.String(), xdr: Type.String(), networkPassphrase: Type.String(), description: Type.String() }));
+
 export const QuoteResponse = open({
   quoteId: Type.String(), provider: Type.String(), network: Type.String(), assetId: Type.String(),
   side: Type.String(), amountIn: Type.String(), amountOut: Type.String(), minOut: Type.String(),
@@ -45,13 +47,13 @@ export const QuoteResponse = open({
 });
 export const BuildResponse = open({
   quoteId: Type.String(),
-  signing: Type.Array(open({ kind: Type.String(), xdr: Type.String(), networkPassphrase: Type.String(), description: Type.String() })),
+  signing: SigningRequests,
   steps: Type.Array(Type.String()), expiresAt: Type.String(),
   setupFee: Type.Optional(open({ amount: Type.String(), decimals: Type.Integer() })),
 });
 export const UsdcSetupResponse = open({
   ready: Type.Boolean(),
-  signing: Type.Array(open({ kind: Type.String(), xdr: Type.String(), networkPassphrase: Type.String(), description: Type.String() })),
+  signing: SigningRequests,
 });
 const TxRecord = open({ id: Type.String(), hash: Type.String(), status: Type.String() });
 export const SubmitResponse = open({ transaction: TxRecord, balances: Type.Optional(Type.Array(open({}))) });
@@ -82,4 +84,5 @@ export const FlowResponse = open({
   id: Type.String(), type: Type.String(), status: Type.String(), currentStep: Type.Integer(), steps: Type.Array(open({})),
 });
 
-export const UsdcSubmitResponse = open({ transaction: TxRecord });
+export const WithdrawResponse = open({ signing: SigningRequests });
+export const WalletSubmitResponse = open({ transaction: TxRecord });

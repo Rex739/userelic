@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
-import { transactions } from "../db/schema.ts";
+import { quotes, transactions } from "../db/schema.ts";
 import { fromUnits } from "../amounts.ts";
 import { AppError, badRequest } from "../errors.ts";
 import { isContractId, assertAddress } from "../http.ts";
@@ -191,6 +191,8 @@ const createdMs = sql`date_trunc('milliseconds', ${transactions.createdAt})`;
 export type TransactionView = {
   id: string; chain: string; kind: string; hash: string | null; status: string;
   quoteId: string | null; flowStepId: string | null; result: unknown; createdAt: string; updatedAt: string;
+  /** What a swap traded, as quoted; null for every other kind. */
+  trade: { side: "buy" | "sell"; assetId: string; amountIn: string; amountOut: string } | null;
 };
 
 export class TransactionsService {
@@ -230,11 +232,16 @@ export class TransactionsService {
       const byId = new Map(fresh.map((r) => [r.id, r]));
       rows = rows.map((r) => byId.get(r.id) ?? r);
     }
+    const quoteIds = rows.flatMap((r) => (r.kind === "swap" && r.quoteId ? [r.quoteId] : []));
+    const traded = new Map((quoteIds.length ? await db.select({
+      id: quotes.id, side: quotes.side, assetId: quotes.assetId, amountIn: quotes.amountIn, amountOut: quotes.amountOut,
+    }).from(quotes).where(inArray(quotes.id, quoteIds)) : []).map(({ id, ...trade }) => [id, trade]));
     const last = rows[rows.length - 1];
     return {
       items: rows.map((r) => ({
         id: r.id, chain: r.chain, kind: r.kind, hash: r.hash, status: r.status, quoteId: r.quoteId,
         flowStepId: r.flowStepId, result: r.result, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
+        trade: (r.kind === "swap" && r.quoteId && traded.get(r.quoteId)) || null,
       })),
       nextCursor: more && last ? `${last.createdAt.toISOString()}_${last.id}` : null,
     };

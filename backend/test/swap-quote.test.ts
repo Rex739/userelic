@@ -144,3 +144,38 @@ test("a non-numeric price impact is treated as high risk", async () => {
     assert.ok(b.risk.reasons.includes("price_impact"));
   }
 });
+
+// ---- price impact on Stellar's own exchange (sdex), where Soroswap's figure grows with the amount, not the price ----
+const USTRY = "stellar:CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR";
+const PATHS_KEY = `GET ${mainnet.horizonUrl}/paths/strict-send`;
+const sdexQuote = (amountOut: string) => ({
+  ...fx("quote-buy-1usdc"), platform: "sdex", priceImpactPct: "150.77", amountIn: "250000000", amountOut, otherAmountThreshold: amountOut,
+  routePlan: [{ swapInfo: { protocol: "sdex", path: [] }, percent: "100" }],
+});
+async function sdexSetup(amountOut: string, paths: () => Response | object) {
+  const ff = fakeFetch({ [QUOTE_KEY]: () => sdexQuote(amountOut), [PATHS_KEY]: paths });
+  const app = await testApp({ config: mainnet, fetch: ff, now: () => NOW });
+  return { ff, res: await post(app, { assetId: USTRY, side: "buy", amount: "250000000" }) };
+}
+const best = (...amounts: string[]) => () => ({ _embedded: { records: amounts.map((destination_amount) => ({ destination_amount })) } });
+
+test("an sdex quote's impact is measured against the rate for a small amount", async () => {
+  const { res, ff } = await sdexSetup("230221647", best("0.9000000", "0.9218083"));
+  assert.equal(res.json().priceImpactPct, "0.09");
+  assert.equal(res.json().risk.level, "low");
+  const q = new URL(ff.calls[1]!.url).searchParams;
+  assert.deepEqual([q.get("source_asset_code"), q.get("source_amount"), q.get("destination_assets")?.split(":")[0]], ["USDC", "1", "USTRY"]);
+});
+
+test("a poor sdex price is still high risk, and one better than the reference is not negative", async () => {
+  const poor = (await sdexSetup("200000000", best("0.9218083"))).res.json();
+  assert.deepEqual([poor.priceImpactPct, poor.risk.level], ["13.21", "high"]);
+  assert.equal((await sdexSetup("240000000", best("0.9218083"))).res.json().priceImpactPct, "0.00");
+});
+
+test("an sdex quote without a reference rate is refused rather than guessed", async () => {
+  for (const paths of [best(), () => new Response("down", { status: 503 })]) {
+    const { res } = await sdexSetup("230221647", paths);
+    assert.deepEqual([res.statusCode, res.json().error.code], [502, "provider_unavailable"]);
+  }
+});

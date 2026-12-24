@@ -88,6 +88,7 @@ the endpoint cannot be used to amplify load on providers. `reachable` is `null` 
 | `POST /v1/me/wallet` | sign up: create the user's one Stellar wallet, or return it; see [Sign-up](#sign-up-and-wallets) |
 | `GET /v1/me` | the logged-in user and wallet; 404 `user_not_found` before sign-up |
 | `POST /v1/me/wallet/usdc`, `/usdc/submit` | let the wallet receive USDC; see [USDC setup](#usdc-setup) |
+| `POST /v1/me/wallet/withdraw`, `/withdraw/submit` | send USDC or another classic asset out of the wallet; see [Withdrawals](#withdrawals) |
 | `GET /v1/assets` | registry with per-route state (`live`, `unverified`, `disabled`) |
 | `GET /v1/portfolio/:address` | balances, positions, valuation, open flows (see [Portfolio](#portfolio)) |
 | `GET /v1/transactions/:address?limit&cursor` | activity with hashes and status |
@@ -114,6 +115,9 @@ curl -s localhost:8080/v1/swap/quote -H 'content-type: application/json' \
   "priceImpactPct": "0.12", "fees": { "platformBps": 0, "networkFeeEstimate": "variable" },
   "risk": { "level": "low", "reasons": [] }, "expiresAt": "2026-12-17T10:00:00.000Z", "status": "quoted" }
 ```
+
+`priceImpactPct` is Soroswap's figure, except for trades routed through Stellar's own exchange (`sdex`), where that figure
+is wrong: there it is the difference from the rate for one unit, read from Horizon. Above 3 the risk level is `high`.
 
 Then `POST /v1/swap/build {quoteId, address}` returns `signing: [{ kind: "stellar_tx", xdr, networkPassphrase, description }]`,
 and `POST /v1/swap/submit {quoteId, address, signedXdr}` returns `{ transaction: { hash, status, ledger }, balances }`.
@@ -160,6 +164,14 @@ A wallet cannot receive USDC until its owner signs a trustline once. When `walle
 a deposit address, call `POST /v1/me/wallet/usdc` (bearer token, no body). It returns `{ ready: true, signing: [] }` when
 nothing is needed, otherwise one `stellar_tx` to sign and send to `POST /v1/me/wallet/usdc/submit` as `{ signedXdr }`.
 Before the account is open it is 409 `wallet_not_active`.
+
+### Withdrawals
+
+`POST /v1/me/wallet/withdraw` with `{ assetId, amount, destination, memo?: { type: "text" | "id", value } }` returns one
+`stellar_tx` to sign and send to `POST /v1/me/wallet/withdraw/submit` as `{ signedXdr }`. It is refused with a reason
+before signing when the destination does not exist (`destination_not_found`), has not enabled the asset
+(`destination_cannot_receive`) or requires a memo (`memo_required`). Soroban tokens (deJAAA, deJTRSY) are 400
+`withdraw_unsupported`: sell them for USDC first.
 
 ### Setup fee
 

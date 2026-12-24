@@ -25,6 +25,8 @@ export interface StellarAccount {
   balances: StellarBalance[];
   subentries: number;
   sequence: string;
+  /** The account asks senders for a memo (SEP-29), as exchanges do. */
+  memoRequired: boolean;
 }
 export interface TxRecord {
   id: string;
@@ -99,7 +101,7 @@ export class StellarClient {
 
   async getAccount(address: string): Promise<StellarAccount> {
     const a = await this.horizonAccount(address);
-    if (!a) return { exists: false, balances: [], subentries: 0, sequence: "0" };
+    if (!a) return { exists: false, balances: [], subentries: 0, sequence: "0", memoRequired: false };
     const balances: StellarBalance[] = (a.balances ?? [])
       .filter((b: any) => b.asset_type !== "liquidity_pool_shares")
       .map((b: any): StellarBalance => {
@@ -114,7 +116,22 @@ export class StellarClient {
           authorized: b.is_authorized === true,
         };
       });
-    return { exists: true, balances, subentries: Number(a.subentry_count ?? 0), sequence: String(a.sequence) };
+    return { exists: true, balances, subentries: Number(a.subentry_count ?? 0), sequence: String(a.sequence),
+      memoRequired: a.data?.["config.memo_required"] === "MQ==" };
+  }
+
+  /** What one whole unit of a classic asset buys of another on Stellar's own exchange right now, in base units. */
+  async unitRate(from: { code: string; issuer: string }, to: { code: string; issuer: string }): Promise<bigint> {
+    const query = new URLSearchParams({
+      source_asset_type: from.code.length > 4 ? "credit_alphanum12" : "credit_alphanum4",
+      source_asset_code: from.code, source_asset_issuer: from.issuer, source_amount: "1",
+      destination_assets: `${to.code}:${to.issuer}`,
+    });
+    const r = await fetchJson(this.fetch, "horizon", `${this.config.horizonUrl}/paths/strict-send?${query}`, undefined, { retries: 1 }) as any;
+    const amounts: bigint[] = (r?._embedded?.records ?? []).map((p: any) => toUnits(String(p.destination_amount), 7));
+    const best = amounts.reduce((a, b) => (b > a ? b : a), 0n);
+    if (best === 0n) throw providerUnavailable("horizon");
+    return best;
   }
 
   async getIssuerFlags(issuer: string) {

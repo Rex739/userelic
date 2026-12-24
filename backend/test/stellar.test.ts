@@ -61,10 +61,19 @@ test("getAccount parses balances", async () => {
   assert.equal(native.authorized, true);
 });
 
+test("getAccount reads whether senders must add a memo", async () => {
+  const get = async (data: object) => {
+    const f = fakeFetch({ [`GET ${HZ}/accounts/GABC`]: () => ({ sequence: "1", balances: [], data }) });
+    return (await new StellarClient(testConfig, f).getAccount("GABC")).memoRequired;
+  };
+  assert.equal(await get({ "config.memo_required": "MQ==" }), true);
+  assert.equal(await get({}), false);
+});
+
 test("getAccount unknown account", async () => {
   const f = fakeFetch({ [`GET ${HZ}/accounts/GNOPE`]: () => new Response("{}", { status: 404 }) });
   const a = await new StellarClient(testConfig, f).getAccount("GNOPE");
-  assert.deepEqual(a, { exists: false, balances: [], subentries: 0, sequence: "0" });
+  assert.deepEqual(a, { exists: false, balances: [], subentries: 0, sequence: "0", memoRequired: false });
 });
 
 test("getIssuerFlags", async () => {

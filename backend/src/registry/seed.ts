@@ -56,6 +56,9 @@ const classic = (code: string, issuer: string, provider: string, exposure: strin
     provider, exposure, notes, capabilities: caps(borrow) };
 };
 
+/** No exchange on Stellar trades it (checked 2026-12-22 on every Soroswap venue): shown, never offered. */
+const untradable = (a: SeedAsset): SeedAsset => ({ ...a, capabilities: { ...a.capabilities, buy: "disabled", sell: "disabled" } });
+
 const CLAWBACK = "The issuer can freeze or claw back balances.";
 const DERWA = "Templar cannot accept new deposits of this token from Stellar through this API.";
 
@@ -78,8 +81,8 @@ export const SEED_ASSETS: SeedAsset[] = [
   classic("TESOURO", ETHERFUSE_ISSUER, "Etherfuse", "Brazilian government bonds", false, CLAWBACK),
   classic("USDY", "GAJMPX5NBOG6TQFPQGRABJEEB2YE7RFRLUKJDZAZGAD5GFX4J7TADAZ6", "Ondo Finance", "US yield-bearing bank deposits", false,
     `Redeemable through an Ondo Finance account at https://app.ondo.finance/assets/usdy. ${CLAWBACK}`),
-  classic("WTGX", "GDMBNMFJ3TRFLASJ6UGETFME3PJPNKPU24C7KFDBEBPQFG2CI6UC3JG6", "WisdomTree", "US government money market fund", false,
-    `The issuer must approve each wallet before it can hold this token; requires a WisdomTree Prime account. ${CLAWBACK}`),
+  untradable(classic("WTGX", "GDMBNMFJ3TRFLASJ6UGETFME3PJPNKPU24C7KFDBEBPQFG2CI6UC3JG6", "WisdomTree", "US government money market fund", false,
+    `The issuer must approve each wallet before it can hold this token; requires a WisdomTree Prime account. ${CLAWBACK}`)),
 ];
 
 export function seedFor(network: Network, usdcTestnetContract?: string): SeedAsset[] {
