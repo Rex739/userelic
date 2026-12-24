@@ -1,0 +1,65 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { AmountField } from "@/components/shared/amount-field";
+import { QueryState } from "@/components/shared/query-state";
+import { Button } from "@/components/ui/button";
+import { Card, CardTitle } from "@/components/ui/card";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Select } from "@/components/ui/select";
+import type { HoldingRow } from "@/features/portfolio/lib/summarize";
+import { formatUsd, parseUnits, unitsToDecimal } from "@/lib/money";
+import type { Asset } from "@/services/api/assets";
+import type { LiquidityRoute } from "@/services/api/liquidity";
+import { useRoutes } from "../hooks/use-routes";
+import { routeTitle, settlementText, unavailableText } from "../lib/route-text";
+
+const USDC_DECIMALS = 7;
+
+function RouteCard({ route, asset }: { route: LiquidityRoute; asset: Asset }) {
+  return (
+    <Card className="overview-card grid content-start gap-2 text-sm">
+      <CardTitle>{routeTitle[route.kind]}</CardTitle>
+      {route.available ? (
+        <>
+          <p className="portfolio-value text-2xl!">{formatUsd(route.usdcOut, USDC_DECIMALS)}</p>
+          <p className="text-muted-foreground">{settlementText[route.settlement]} · {route.risk} risk</p>
+          {route.kind === "borrow" && <p className="text-muted-foreground">You keep {asset.code} but owe interest until you repay.</p>}
+          {route.kind === "sell" && <Button asChild className="mt-2 justify-self-start"><Link href={`/explore/${asset.contractId}?side=sell`}>Sell {asset.code}</Link></Button>}
+        </>
+      ) : <p className="text-muted-foreground">{unavailableText(route.unavailableReason)}</p>}
+    </Card>
+  );
+}
+
+export function RouteComparison({ rows }: { rows: HoldingRow[] }) {
+  const [row, setRow] = useState(rows[0]!);
+  const [text, setText] = useState(() => unitsToDecimal(row.amount ?? "0", row.decimals));
+  const amount = parseUnits(text, row.decimals);
+  const balance = BigInt(row.amount ?? "0");
+  const error = text && !amount ? "Enter a valid amount." : amount && amount > balance ? "This is more than you hold." : undefined;
+  const routes = useRoutes(row.assetId, error ? undefined : amount);
+
+  return (
+    <>
+      <Card className="overview-card mb-4 grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="liquidity-asset">Investment</FieldLabel>
+          <Select id="liquidity-asset" value={row.assetId} onChange={(event) => {
+            const next = rows.find((item) => item.assetId === event.target.value);
+            if (next) { setRow(next); setText(unitsToDecimal(next.amount ?? "0", next.decimals)); }
+          }}>
+            {rows.map((item) => <option key={item.assetId} value={item.assetId}>{item.code} · {item.asset.exposure}</option>)}
+          </Select>
+        </Field>
+        <AmountField label="Amount" code={row.code} decimals={row.decimals} value={text} onChange={setText} balance={balance} error={error} />
+      </Card>
+      {amount && !error && (
+        <QueryState query={routes} loading="Comparing your options…">{(list) => (
+          <div className="grid gap-4 md:grid-cols-3">{list.map((route, index) => <RouteCard key={`${route.kind}-${index}`} route={route} asset={row.asset} />)}</div>
+        )}</QueryState>
+      )}
+    </>
+  );
+}

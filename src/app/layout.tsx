@@ -11,5 +11,5 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en" className={geist.variable}><body><AppProviders>{children}</AppProviders></body></html>;
+  return <html lang="en" className={geist.variable}><body suppressHydrationWarning><AppProviders>{children}</AppProviders></body></html>;
 }

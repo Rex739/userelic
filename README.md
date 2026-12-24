@@ -4,18 +4,42 @@ A modular Next.js App Router foundation for userelic, an investment and liquidit
 
 ## Getting started
 
-Use Node.js 20.9 or newer. Run `npm install`, copy `.env.example` to `.env.local`, then run `npm run dev`. Run `npm run build`, `npm run lint`, and `npm run typecheck` for validation.
+Use Node.js 20.9 or newer.
 
-Environment variables prefixed with `NEXT_PUBLIC_` are exposed to the browser. Never place secrets or private keys in them or commit `.env.local`.
+1. `npm install`
+2. Copy `.env.example` to `.env.local` and fill it in.
+3. Start the backend (see its README), then run `npm run dev -- -p 3001`. The port matters: Google sign-in only works from the domains allowed in the Privy dashboard, currently `http://localhost:3001` and `https://userelic.app`.
+
+| Variable | Value |
+|---|---|
+| `NEXT_PUBLIC_PRIVY_APP_ID` | The app ID from the Privy dashboard, the same app the backend uses |
+| `NEXT_PUBLIC_API_BASE_URL` | Where the backend runs, e.g. `http://localhost:8080` |
+
+`NEXT_PUBLIC_` variables are visible to everyone who opens the site. Never put secrets or private keys in them, and never commit `.env.local`.
+
+Before opening a pull request, run `npm run lint`, `npm run typecheck`, `npm test` and `npm run build`.
 
 ## Structure
 
-- `src/app`: routing, root layout, and global styles; keep routes thin.
-- `src/components/ui`: shared shadcn/ui-style primitives for buttons, inputs, fields, and sheets; `components.json` supports the shadcn CLI. Use these for shared UI, including form controls and drawers. The mobile bottom drawer currently uses a Radix-backed sheet; the standard shadcn drawer uses Vaul, which requires installing its dependency.
-- `src/features`: feature-owned UI and future business logic.
-- `src/providers`: app-wide client providers, including TanStack Query and optional Privy.
-- `src/services/api`: backend API client foundation; endpoint and authentication contracts remain to be agreed.
-- `src/store`: Zustand client state.
-- `src/lib` and `src/types`: shared utilities and types.
+| Folder | What belongs there |
+|---|---|
+| `src/app` | Routes only. A page reads its URL parameters and renders one screen from `src/features`. |
+| `src/features/<feature>` | Everything one feature owns: `components` (UI), `hooks` (data and actions), `lib` (plain logic, unit tested). |
+| `src/components/ui` | Shared building blocks in the shadcn/ui style: buttons, inputs, cards, sheets. |
+| `src/components/shared` | Shared pieces that know about this product: page frame, messages, loading and error states, amounts. |
+| `src/services/api` | One typed module per backend area. Nothing else calls the backend. |
+| `src/lib` | Helpers used by several features: money, error messages, query keys, Stellar. |
+| `src/providers`, `src/store` | App-wide providers and client-only state. |
 
-The stack includes Lucide, Motion, Recharts, and the Stellar SDK for future features. Privy initializes only when `NEXT_PUBLIC_PRIVY_APP_ID` is provided. Google sign-in uses Privy’s OAuth flow when the app ID is configured. Configure Google and authorized domains in the Privy dashboard; the sign-in flow requires an end-to-end test with a Google account. Stellar wallet provisioning, Stellar transaction signing, and Templar message signing are unverified and require coordination with the backend developer. Do not store private keys in the frontend.
+## Conventions
+
+- **Money:** the API sends amounts as whole numbers in a token's smallest unit, as strings. Keep them as strings or `bigint`, and use `src/lib/money.ts` to read and show them. Never convert an amount to a JavaScript number, and never show an unknown amount as zero.
+- **Loading data:** write a hook around `useQuery` with a key from `src/lib/query-keys.ts`, and render it through `QueryState`, which handles loading, errors and "Try again".
+- **Errors:** show `errorMessage(error)`. Add a sentence for a new backend code in `src/lib/error-message.ts`.
+- **Moving money:** the backend builds a transaction, `useSignStellar` signs it in the browser with the user's Privy wallet, and `submitAndConfirm` sends it and waits for the result. Call `useRefreshAccount` afterwards. Private keys never reach this code.
+- **Wallets:** only the backend creates them. Do not call Privy's wallet creation from the browser.
+- **Pages:** every section in `src/features/app-shell/navigation.ts` requires login. Add new sections to the list in `src/proxy.ts` too; a test fails if you forget.
+
+## Test network
+
+The investments only exist on Stellar's main network. With the backend on the test network, Explore has nothing to buy, but sign-up, deposits, withdrawals and activity all work.

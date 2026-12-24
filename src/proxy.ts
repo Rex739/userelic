@@ -18,4 +18,17 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/overview/:path*"] };
+// Next.js reads this at build time, so it must be literal. Keep it in step with features/app-shell/navigation.ts;
+// proxy.test.ts fails when a section is missing.
+export const config = {
+  matcher: [
+    "/overview/:path*",
+    "/explore/:path*",
+    "/portfolio/:path*",
+    "/borrow/:path*",
+    "/liquidity/:path*",
+    "/activity/:path*",
+    "/wallet/:path*",
+    "/settings/:path*",
+  ],
+};

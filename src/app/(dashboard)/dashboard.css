@@ -20,15 +20,11 @@
 .overview-content::before { position: absolute; z-index: -1; top: 0; right: -70px; width: 480px; height: 260px; border-radius: 50%; background: radial-gradient(ellipse, rgba(220,211,255,.7), transparent 70%); content: ""; pointer-events: none; }
 .overview-intro { margin-bottom: 25px; }
 .overview-kicker, .card-eyebrow { color: #9188ac; font-size: 10px; font-weight: 500; letter-spacing: .13em; }
-.overview-kicker span { color: #6c4de6; }
 .overview-intro h2, .section-placeholder h2 { margin-top: 8px; font-size: clamp(28px, 2.7vw, 38px); font-weight: 600; letter-spacing: -.055em; line-height: 1.15; }
 .overview-intro h2 span { color: #6c4de6; }
 .overview-subtitle { margin-top: 8px; color: #9690a5; font-size: 13px; }
 .portfolio-heading { display: flex; align-items: center; gap: 7px; margin-top: 27px; color: #696478; font-size: 13px; }
 .portfolio-value { margin-top: 3px; font-size: clamp(34px, 3.8vw, 46px); letter-spacing: -.055em; line-height: 1.15; }
-.portfolio-change { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 7px; font-size: 12px; }
-.portfolio-change strong, .positive { color: #158343; font-weight: 600; }
-.portfolio-change span { color: #918a9f; }
 .overview-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px; margin-bottom: 18px; }
 .summary-card { display: flex; align-items: center; gap: 14px; min-height: 85px; padding: 16px; border-color: #eae7f1; box-shadow: 0 2px 7px rgba(36,23,67,.025); }
 .asset-icon { display: inline-grid; flex: 0 0 auto; width: 40px; height: 40px; place-items: center; border-radius: 12px; background: #f0ebff; color: #6c4de6; }
@@ -36,10 +32,6 @@
 .summary-card strong { display: block; margin-top: 2px; font-size: 21px; font-weight: 600; letter-spacing: -.035em; line-height: 1.15; }
 .overview-card { padding: 21px; border-color: #eae7f1; box-shadow: 0 2px 7px rgba(36,23,67,.025); }
 .overview-card h2 { margin-top: 3px; font-size: 16px; letter-spacing: -.035em; }
-.chart-card { margin-bottom: 18px; }
-.gain-badge { padding: 5px 9px; border-radius: 7px; background: #eaf8ee; color: #178341; font-size: 12px; font-weight: 500; white-space: nowrap; }
-.chart-period { margin-top: 15px; color: #9b95a7; font-size: 11px; }
-.chart-wrap { width: 100%; height: 190px; margin-top: 6px; }
 .overview-grid { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); gap: 18px; }
 .view-link { color: #6c4de6; font-size: 12px; font-weight: 500; }
 .view-link:hover { text-decoration: underline; }
@@ -61,9 +53,6 @@
 .activity-icon { display: grid; flex: 0 0 auto; width: 36px; height: 36px; place-items: center; border-radius: 50%; background: #f2f1f6; color: #6e687b; }
 .activity-icon.incoming { background: #eaf8ee; color: #158343; }
 .activity-amount { margin-left: auto; text-align: right; white-space: nowrap; }
-.sample-disclaimer { margin-top: 18px; color: #8f899b; font-size: 11px; text-align: center; }
-.section-placeholder { min-height: 50vh; padding: 48px 40px; }
-.section-placeholder > p:last-child { margin-top: 12px; color: #777185; }
 .app-menu-sheet { padding-bottom: max(32px,env(safe-area-inset-bottom)); }
 .app-menu-sheet h2 { font-size: 23px; font-weight: 600; letter-spacing: -.04em; }
 .app-menu-sheet > p { margin-top: 4px; color: #777185; font-size: 14px; }
@@ -94,8 +83,6 @@
   .summary-card strong { margin: 0; font-size: 16px; }
   .asset-icon { width: 36px; height: 36px; }
   .overview-card { padding: 17px; }
-  .chart-card { margin-bottom: 14px; }
-  .chart-wrap { height: 150px; }
   .overview-grid { grid-template-columns: 1fr; gap: 14px; }
   .holdings-head, .holding-balance, .holding-allocation { display: none; }
   .holding-row { grid-template-columns: 1fr auto; }
@@ -103,5 +90,4 @@
   .app-mobile-nav > a, .app-mobile-more { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; height: 50px; padding: 0; border: 0; background: transparent; color: #777184; font-size: 10px; font-weight: 500; }
   .app-mobile-nav > a.is-active { color: #6c4de6; }
   .app-mobile-more:hover { background: transparent; }
-  .section-placeholder { padding: 35px 20px; }
 }

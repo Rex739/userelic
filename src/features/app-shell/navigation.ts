@@ -10,3 +10,6 @@ export const navigation = [
   { label: "Wallet", href: "/wallet", icon: WalletCards },
   { label: "Settings", href: "/settings", icon: Settings },
 ] as const;
+
+/** A section stays highlighted on its sub-pages, such as /explore/<asset>. */
+export const isActive = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);

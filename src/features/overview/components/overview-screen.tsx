@@ -1,10 +1,44 @@
-import { Info } from "lucide-react";
-import { AppHeader } from "@/features/app-shell/components/app-header";
-import { SummaryCards } from "./summary-cards";
-import { PortfolioChart } from "./portfolio-chart";
-import { HoldingsCard } from "./holdings-card";
-import { ActivityCard } from "./activity-card";
+"use client";
+
+import Link from "next/link";
+import { Notice } from "@/components/shared/notice";
+import { PageContent } from "@/components/shared/page-content";
+import { QueryState } from "@/components/shared/query-state";
+import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { ActivityList } from "@/features/activity/components/activity-list";
+import { useActivity } from "@/features/activity/hooks/use-activity";
+import { HoldingsTable } from "@/features/portfolio/components/holdings-table";
+import { IncompleteNotice } from "@/features/portfolio/components/incomplete-notice";
+import { SummaryCards } from "@/features/portfolio/components/summary-cards";
+import { usePortfolio } from "@/features/portfolio/hooks/use-portfolio";
+import { formatUsd } from "@/lib/money";
+
+const RECENT = 5;
 
 export function OverviewScreen() {
-  return <><AppHeader title="Overview" /><main className="overview-content"><section className="overview-intro"><p className="overview-kicker">YOUR OVERVIEW <span>✳</span></p><h2>Your money, in perspective<span>.</span></h2><p className="overview-subtitle">A little more clarity for your next move.</p><div className="portfolio-heading">Portfolio value <Info size={14} aria-hidden="true" /></div><div className="portfolio-value">$20,000.00</div><div className="portfolio-change"><strong>+$320.00 (+1.63%)</strong><span>Past 30 days · Sample data</span></div></section><SummaryCards /><PortfolioChart /><div className="overview-grid"><HoldingsCard /><ActivityCard /></div><p className="sample-disclaimer">All figures and activity shown are examples, not your actual account data.</p></main></>;
+  const activity = useActivity();
+  return (
+    <PageContent title="Overview" heading="Your money, in perspective" description="A little more clarity for your next move.">
+      <QueryState query={usePortfolio()} loading="Loading your portfolio…">{(summary) => (
+        <>
+          <div className="mb-6">
+            <p className="portfolio-heading mt-0!">Portfolio value</p>
+            <p className="portfolio-value">{summary.total === null ? "Unknown" : formatUsd(summary.total < 0n ? 0n : summary.total, summary.decimals)}</p>
+          </div>
+          <IncompleteNotice summary={summary} />
+          <SummaryCards summary={summary} />
+          <div className="overview-grid">
+            <Card className="overview-card">
+              <CardHeader><div><p className="card-eyebrow">YOUR ASSETS</p><CardTitle>Holdings</CardTitle></div><Link href="/portfolio" className="view-link">View all</Link></CardHeader>
+              {summary.rows.length ? <HoldingsTable summary={summary} /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Deposit USDC</Link> to get started.</Notice>}
+            </Card>
+            <Card className="overview-card">
+              <CardHeader><div><p className="card-eyebrow">LATEST MOVEMENTS</p><CardTitle>Recent activity</CardTitle></div><Link href="/activity" className="view-link">View all</Link></CardHeader>
+              <QueryState query={activity} loading="Loading your activity…">{(items) => <ActivityList items={items.slice(0, RECENT)} />}</QueryState>
+            </Card>
+          </div>
+        </>
+      )}</QueryState>
+    </PageContent>
+  );
 }
