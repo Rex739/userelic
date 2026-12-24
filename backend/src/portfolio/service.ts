@@ -193,6 +193,8 @@ export type TransactionView = {
   quoteId: string | null; flowStepId: string | null; result: unknown; createdAt: string; updatedAt: string;
   /** What a swap traded, as quoted; null for every other kind. */
   trade: { side: "buy" | "sell"; assetId: string; amountIn: string; amountOut: string } | null;
+  /** What a payment read from the network moved (view-only mode); null for our own records. */
+  transfer: { code: string; amount: string; decimals: number } | null;
 };
 
 export class TransactionsService {
@@ -241,7 +243,7 @@ export class TransactionsService {
       items: rows.map((r) => ({
         id: r.id, chain: r.chain, kind: r.kind, hash: r.hash, status: r.status, quoteId: r.quoteId,
         flowStepId: r.flowStepId, result: r.result, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
-        trade: (r.kind === "swap" && r.quoteId && traded.get(r.quoteId)) || null,
+        trade: (r.kind === "swap" && r.quoteId && traded.get(r.quoteId)) || null, transfer: null,
       })),
       nextCursor: more && last ? `${last.createdAt.toISOString()}_${last.id}` : null,
     };

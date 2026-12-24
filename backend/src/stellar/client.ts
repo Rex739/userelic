@@ -134,6 +134,13 @@ export class StellarClient {
     return best;
   }
 
+  /** One page of an account's payment operations as Horizon returns them, newest first. */
+  async payments(address: string, limit: number, cursor?: string): Promise<any[]> {
+    const query = new URLSearchParams({ order: "desc", limit: String(limit), ...(cursor ? { cursor } : {}) });
+    const r = await fetchJson(this.fetch, "horizon", `${this.config.horizonUrl}/accounts/${address}/payments?${query}`, undefined, { retries: 1 }) as any;
+    return r?._embedded?.records ?? [];
+  }
+
   async getIssuerFlags(issuer: string) {
     const a = await this.horizonAccount(issuer);
     const f = a?.flags ?? {};

@@ -18,11 +18,12 @@ const app = buildApp({ config, db, logger: true, fetch, now, clients });
 const checked = await verifyRegistry(db, clients.stellar!, config.network, (msg, err) => app.log.warn({ err }, msg));
 app.log.info({ verified: checked.verified.length, unreadable: checked.unreadable }, "asset registry checked against the chain");
 const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
-const funder = config.funderSecretKey
+// View-only mode runs no background work: nothing is funded, submitted or retried.
+const funder = config.funderSecretKey && !config.viewOnlyAddress
   ? new AccountFunder(config, config.funderSecretKey, clients.stellar!, now, (msg, detail) => app.log.warn({ detail }, msg)) : undefined;
 if (funder) app.log.info({ funder: funder.address, dailyLimit: config.accountFundingDailyLimit }, "new accounts are funded by the platform");
-const worker = startWorker({ db, engine, funder, now, log: (msg, err) => app.log.warn({ err }, msg) });
-app.addHook("onClose", () => worker.stop());
+const worker = config.viewOnlyAddress ? undefined : startWorker({ db, engine, funder, now, log: (msg, err) => app.log.warn({ err }, msg) });
+app.addHook("onClose", () => worker?.stop());
 
 // Graceful shutdown: stop accepting requests, let in-flight ones finish, stop the worker (onClose), then exit.
 let closing = false;

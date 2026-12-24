@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.ts";
 import { AppError } from "../errors.ts";
 import { PortfolioResponse, TransactionsResponse, responses } from "../schemas.ts";
+import { chainActivity } from "../portfolio/chain-activity.ts";
 import { PortfolioService, TransactionsService } from "../portfolio/service.ts";
 
 const Params = Type.Object({ address: Type.String() });
@@ -23,7 +24,9 @@ export function portfolioRoutes(app: FastifyInstance, deps: Deps) {
   app.get("/v1/transactions/:address", { schema: { params: Params, querystring: TxQuery, response: responses(TransactionsResponse) } }, async (req) => {
     const q = req.query as { limit?: number; cursor?: string };
     const log = (msg: string, err: unknown) => req.log.warn({ err }, msg);
-    return new TransactionsService(deps.clients.stellar, log)
-      .list(deps.db, (req.params as { address: string }).address, q.limit ?? 50, q.cursor);
+    const { address } = req.params as { address: string };
+    if (deps.clients.stellar && address === deps.config.viewOnlyAddress)
+      return chainActivity(deps.clients.stellar, address, q.limit ?? 50, q.cursor);
+    return new TransactionsService(deps.clients.stellar, log).list(deps.db, address, q.limit ?? 50, q.cursor);
   });
 }

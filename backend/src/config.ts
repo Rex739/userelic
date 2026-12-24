@@ -38,6 +38,8 @@ export interface Config {
   setupFeeUnits: bigint;
   /** Contract id of the Circle testnet USDC SAC (USDC_TESTNET_CONTRACT); required when NETWORK=testnet. */
   usdcTestnetContract?: string;
+  /** Account (G...) every signed-in user sees, with everything that moves money refused (VIEW_ONLY_ADDRESS). Unset = normal. */
+  viewOnlyAddress?: string;
 }
 
 export class ConfigError extends Error {
@@ -91,6 +93,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (!Number.isInteger(fundingLimit) || fundingLimit < 0) throw new ConfigError("ACCOUNT_FUNDING_DAILY_LIMIT is invalid");
   if (env.SETUP_FEE_ADDRESS && !StrKey.isValidEd25519PublicKey(env.SETUP_FEE_ADDRESS))
     throw new ConfigError("SETUP_FEE_ADDRESS is not a Stellar account (G...)");
+  if (env.VIEW_ONLY_ADDRESS && !StrKey.isValidEd25519PublicKey(env.VIEW_ONLY_ADDRESS))
+    throw new ConfigError("VIEW_ONLY_ADDRESS is not a Stellar account (G...)");
   const setupFee = env.SETUP_FEE_USDC || "0.30";
   if (!/^\d(\.\d{1,7})?$/.test(setupFee) || Number(setupFee) > 5) throw new ConfigError("SETUP_FEE_USDC must be between 0 and 5");
   const d = DEFAULTS[network];
@@ -117,5 +121,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     setupFeeAddress: env.SETUP_FEE_ADDRESS || undefined,
     setupFeeUnits: toUnits(setupFee, 7),
     usdcTestnetContract: env.USDC_TESTNET_CONTRACT || undefined,
+    viewOnlyAddress: env.VIEW_ONLY_ADDRESS || undefined,
   };
 }

@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db/client.ts";
 import type { FetchLike } from "./http.ts";
 import { registerCors } from "./cors.ts";
+import { registerViewOnly } from "./view-only.ts";
 import { AppError } from "./errors.ts";
 import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
@@ -96,6 +97,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false, trustProxy: deps.config.trustProxy });
 
   registerCors(app, deps.config.corsOrigins);
+  if (deps.config.viewOnlyAddress) registerViewOnly(app);
 
   app.setErrorHandler((err: any, req, reply) => {
     if (err instanceof AppError) {

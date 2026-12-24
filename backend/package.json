@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "dev": "node --env-file=.env src/server.ts",
+    "dev:view": "node --env-file=.env --env-file=.env.view src/server.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file=.env src/db/migrate.ts"
   },

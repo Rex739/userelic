@@ -10,6 +10,7 @@ import { registry } from "../registry/service.ts";
 import { UsdcSetupResponse, UserResponse, WalletSubmitResponse, WithdrawResponse, responses } from "../schemas.ts";
 import { classicTx } from "../stellar/classic.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
+import { viewOnlyUser } from "../view-only.ts";
 import { buildWithdrawal, submitWithdrawal } from "../wallet/withdraw.ts";
 import type { WithdrawInput } from "../wallet/withdraw.ts";
 
@@ -21,6 +22,7 @@ const WithdrawBody = Type.Object({
 });
 
 export function userRoutes(app: FastifyInstance, deps: Deps) {
+  const { viewOnlyAddress } = deps.config;
   // active: open on the network; activating: the worker will open it shortly; unfunded: no funder key configured.
   const status = (u: typeof users.$inferSelect) =>
     u.fundedAt ? "active" : deps.config.funderSecretKey ? "activating" : "unfunded";
@@ -38,7 +40,9 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
     (await deps.db.select().from(users).where(eq(users.privyUserId, privyUserId)))[0];
 
   app.get("/v1/me", { schema: { response: responses(UserResponse) } }, async (req) => {
-    const user = await find((await session(req)).privyUserId);
+    const { privyUserId } = await session(req);
+    if (viewOnlyAddress) return viewOnlyUser(viewOnlyAddress, deps.now());
+    const user = await find(privyUserId);
     if (!user) throw notFound("user_not_found", "no wallet yet; call POST /v1/me/wallet");
     return view(user);
   });
@@ -46,6 +50,7 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
   // Sign-up. Safe to call on every login: it creates the wallet once and returns the same one afterwards.
   app.post("/v1/me/wallet", { schema: { response: responses(UserResponse) } }, async (req) => {
     const { privy, privyUserId } = await session(req);
+    if (viewOnlyAddress) return viewOnlyUser(viewOnlyAddress, deps.now());
     const existing = await find(privyUserId);
     if (existing) return view(existing);
     const wallet = await privy.ensureWallet(privyUserId);

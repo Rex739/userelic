@@ -39,6 +39,7 @@ The OpenAPI document is served at `GET /v1/openapi.json`. Every route documents 
 | `BLEND_POOLS` | no | comma-separated Blend v2 pool contract ids to inspect for RWA collateral (discovery only) |
 | `CORS_ORIGINS` | no | comma-separated browser origins allowed to call the API, e.g. `https://app.example.com,http://localhost:3000`. Unset = any origin (the API uses no cookies); empty = none |
 | `DB_POOL_MAX` | no | Postgres pool size, default `20`. A flow sign/refresh holds one connection (and the flow's row lock) while it talks to the network, so keep this above the expected concurrent flow requests plus the worker |
+| `VIEW_ONLY_ADDRESS` | no | account (`G...`) shown to every signed-in user while everything that moves money is refused; see [View-only mode](#view-only-mode) |
 | `TRUST_PROXY` | no | `true`/`1` when behind a reverse proxy, so per-IP rate limits use `X-Forwarded-For`. Default off; leave off when exposed directly, or clients can spoof their IP |
 
 ## Networks
@@ -54,6 +55,24 @@ wired only when `NETWORK=mainnet`. On testnet:
 
 The registry holds only the configured network's assets: each startup sync deletes rows of the other network. USDC is
 always resolved by its seeded id (mainnet SAC, or `stellar:<USDC_TESTNET_CONTRACT>`), never by asset code.
+
+## View-only mode
+
+Fills every screen with live mainnet data, without a funded wallet and without risk. With `VIEW_ONLY_ADDRESS` set, `/v1/me`
+and `/v1/me/wallet` still require a login but answer with that account (wallet status `view_only`) and create nothing.
+Every other POST route returns 403 `view_only`, except quotes and route comparisons, and no background work runs.
+`/v1/transactions` lists that account's payments from Horizon (`transfer`), because our database has none for it.
+
+To run it beside the testnet server, create `.env.view` (git-ignored; its values win over `.env`) and a separate database,
+because the registry holds one network at a time. Then run `pnpm dev:view` and point the frontend at port 8081:
+
+```sh
+NETWORK=mainnet
+PORT=8081
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/userelic_mainnet
+FUNDER_SECRET_KEY=
+VIEW_ONLY_ADDRESS=G...   # any public account that holds the assets
+```
 
 ## Asset registry
 
