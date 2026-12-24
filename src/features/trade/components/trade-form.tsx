@@ -74,7 +74,7 @@ export function TradeForm({ asset, cash, me, summary, initialSide }: TradeFormPr
         {amount && quote.isCurrent && quote.data && <QuoteSummary quote={quote.data} codeOut={received.code} setupFee={setupFee} />}
         {amount && quote.isFetching && !quote.isCurrent && <p role="status" className="text-sm text-muted-foreground">Getting a price…</p>}
         {amount && quote.error && <Notice tone="error">{errorMessage(quote.error)}</Notice>}
-        {me.wallet.status !== "active" && <Notice>Your wallet is not open on the Stellar network yet, so you can see prices but not trade.</Notice>}
+        {me.wallet.status !== "active" && me.wallet.status !== "view_only" && <Notice>Your wallet is not open on the Stellar network yet, so you can see prices but not trade.</Notice>}
         {side === "buy" && balance === 0n && <Notice>You need USDC to buy. <Link className="view-link" href="/wallet">Make a deposit</Link></Notice>}
         {trade.error && <Notice tone="error">{errorMessage(trade.error)}</Notice>}
         <Button type="submit" size="lg" disabled={!ready}>{trade.isPending ? stageText[stage] : `${side === "buy" ? "Buy" : "Sell"} ${asset.code}`}</Button>

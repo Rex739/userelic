@@ -2,7 +2,10 @@
 
 import { useNetwork } from "../hooks/use-network";
 
-/** Marks test money as test money on every page. */
+const labels = { testnet: "Testnet", mainnet: "Mainnet" };
+
+/** Shows which Stellar network the app is using on every page. */
 export function NetworkBadge() {
-  return useNetwork().data === "testnet" ? <span className="sample-badge">Test network · not real money</span> : null;
+  const network = useNetwork().data;
+  return network ? <span className="sample-badge">{labels[network]}</span> : null;
 }

@@ -12,7 +12,7 @@ export function WalletScreen() {
   const portfolio = usePortfolio();
   return (
     <PageContent title="Wallet" heading="Move money in and out" description="Your wallet is yours alone: nothing leaves it without your approval.">
-      <QueryState query={wallet} loading="Setting up your wallet…">{(me) => (
+      <QueryState query={wallet} loading="Setting up your wallet…">{(me) => me.wallet.status === "view_only" ? null : (
         <div className="overview-grid">
           <DepositCard wallet={me.wallet} />
           <QueryState query={portfolio} loading="Loading your balances…">{({ rows }) => <WithdrawCard address={me.wallet.address} rows={rows} />}</QueryState>

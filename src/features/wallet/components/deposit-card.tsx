@@ -12,6 +12,7 @@ import { useUsdcSetup } from "../hooks/use-usdc-setup";
 const statusText = {
   activating: "Opening your wallet on the Stellar network. This usually takes under 30 seconds.",
   unfunded: "Your wallet is created but not open on the Stellar network yet, so it cannot receive money.",
+  view_only: "Deposits are off in view-only mode.",
 } as const;
 
 export function DepositCard({ wallet }: { wallet: Me["wallet"] }) {

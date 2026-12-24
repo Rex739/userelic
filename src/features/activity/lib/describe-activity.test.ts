@@ -18,3 +18,11 @@ it("falls back for unknown kinds and assets", () => {
   expect(describeActivity(item("something_new"), assets).title).toBe("Transaction");
   expect(describeActivity(item("swap", { side: "buy", assetId: "gone", amountIn: "1", amountOut: "1" }), assets).title).toBe("Trade");
 });
+
+it("describes payments read from the network", () => {
+  const transfer = { code: "yUSDC", amount: "2500000", decimals: 7 };
+  const line = (kind: string) => describeActivity({ kind, trade: null, transfer } as ActivityItem, assets);
+  expect(line("received")).toEqual({ title: "Received yUSDC", amount: "0.25 yUSDC", incoming: true });
+  expect(line("sent")).toEqual({ title: "Sent yUSDC", amount: "0.25 yUSDC", incoming: false });
+  expect(line("converted").title).toBe("Converted to yUSDC");
+});

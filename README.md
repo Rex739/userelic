@@ -43,3 +43,5 @@ Before opening a pull request, run `npm run lint`, `npm run typecheck`, `npm tes
 ## Test network
 
 The investments only exist on Stellar's main network. With the backend on the test network, Explore has nothing to buy, but sign-up, deposits, withdrawals and activity all work.
+
+To see every screen with real figures, run the backend in view-only mode (see its README) and set `NEXT_PUBLIC_API_BASE_URL=http://localhost:8081`. Every page then shows a public mainnet account, and nothing can be bought, sold, deposited or withdrawn.

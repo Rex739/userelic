@@ -12,8 +12,17 @@ const titles: Record<string, string> = {
   lending: "Loan update",
 };
 
+const transferTitles: Record<string, string> = { received: "Received", sent: "Sent", converted: "Converted to" };
+
 /** A plain-language title for a transaction, with what a trade was quoted to pay out. */
-export function describeActivity({ kind, trade }: ActivityItem, assets: Asset[]): ActivityLine {
+export function describeActivity({ kind, trade, transfer }: ActivityItem, assets: Asset[]): ActivityLine {
+  if (transfer) {
+    return {
+      title: `${transferTitles[kind] ?? "Moved"} ${transfer.code}`,
+      amount: `${formatUnits(transfer.amount, transfer.decimals)} ${transfer.code}`,
+      incoming: kind === "received",
+    };
+  }
   if (kind !== "swap") return { title: titles[kind] ?? "Transaction", incoming: false };
   const asset = trade && assets.find(({ id }) => id === trade.assetId);
   const cash = assets.find(({ code }) => code === "USDC");

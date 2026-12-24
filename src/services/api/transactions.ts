@@ -12,6 +12,8 @@ export interface ActivityItem {
   status: TransactionStatus;
   createdAt: string;
   trade: { side: "buy" | "sell"; assetId: string; amountIn: string; amountOut: string } | null;
+  /** A payment read from the network, in view-only mode. */
+  transfer: { code: string; amount: string; decimals: number } | null;
 }
 export interface ActivityPage { items: ActivityItem[]; nextCursor: string | null }
 

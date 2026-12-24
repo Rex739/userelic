@@ -15,6 +15,7 @@ const messages: Record<string, string> = {
   provider_rejected: "No price is available for this amount right now. Try a different amount.",
   destination_not_found: "That address does not exist on the Stellar network. Check it and try again.",
   destination_cannot_receive: "That address has not enabled this asset, so it cannot receive it.",
+  view_only: "This is a view-only demo, so money cannot be moved.",
   memo_required: "That address needs a memo. Copy it from the exchange or wallet you are sending to.",
 };
 

@@ -3,7 +3,8 @@ import type { SigningRequest, SubmitResult } from "./transactions";
 
 export interface Me {
   userId: string;
-  wallet: { id: string; address: string; status: "active" | "activating" | "unfunded" };
+  /** view_only: a public account shown for demonstration. It is not the user's, so never offer it for deposits. */
+  wallet: { id: string; address: string; status: "active" | "activating" | "unfunded" | "view_only" };
   setupFee: { amount: string; decimals: number; status: "none" | "due" | "paid" };
   createdAt: string;
 }
