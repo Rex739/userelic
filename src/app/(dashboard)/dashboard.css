@@ -105,3 +105,14 @@
   .app-mobile-more:hover { background: transparent; }
   .section-placeholder { padding: 35px 20px; }
 }
+.view-address { margin-top: 12px; color: #777185; font-size: 12px; overflow-wrap: anywhere; }
+.view-address span { font-family: var(--font-sans); }
+.overview-state { padding: 18px; margin: 14px 0; border: 1px solid #eae7f1; border-radius: 12px; background: white; color: #625e72; font-size: 14px; }
+.overview-state[role="alert"] { color: var(--destructive); }
+.overview-state button { margin-top: 12px; }
+.overview-warning { margin-top: 8px; color: #8a5a19; font-size: 12px; }
+.overview-empty { padding: 32px 4px; color: #777185; font-size: 13px; }
+.summary-card small { display: block; margin-top: 3px; color: #8a5a19; font-size: 11px; }
+.holdings-head.live-holdings, .holding-row.live-holdings { grid-template-columns: minmax(145px,1.8fr) 1fr 1fr; }
+.activity-row > div strong { text-transform: capitalize; }
+@media (max-width: 767px) { .holding-row.live-holdings { grid-template-columns: 1fr auto; } .holdings-head.live-holdings { display: none; } }

@@ -19,3 +19,9 @@ Environment variables prefixed with `NEXT_PUBLIC_` are exposed to the browser. N
 - `src/lib` and `src/types`: shared utilities and types.
 
 The stack includes Lucide, Motion, Recharts, and the Stellar SDK for future features. Privy initializes only when `NEXT_PUBLIC_PRIVY_APP_ID` is provided. Google sign-in uses Privy’s OAuth flow when the app ID is configured. Configure Google and authorized domains in the Privy dashboard; the sign-in flow requires an end-to-end test with a Google account. Stellar wallet provisioning, Stellar transaction signing, and Templar message signing are unverified and require coordination with the backend developer. Do not store private keys in the frontend.
+
+## View-only overview
+
+The overview requires a signed-in Privy user and a backend running in view-only mode. Set `NEXT_PUBLIC_API_BASE_URL` to the backend origin (the backend's documented local view-only port is `http://localhost:8081`) and restart Next.js after changing the environment. Configure the backend separately with the same Privy app ID, its server-only secret, and `VIEW_ONLY_ADDRESS`. See the backend branch's README for its setup.
+
+The frontend calls `GET /v1/me`, confirms `wallet.status` is `view_only`, and then loads portfolio and activity for that shared public address. It never calls the wallet-creation endpoint. The chart remains empty until portfolio history is available. Unavailable or incomplete data is labeled rather than treated as zero.
