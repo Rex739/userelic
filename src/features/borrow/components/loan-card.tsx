@@ -1,0 +1,82 @@
+"use client";
+
+import { useState } from "react";
+import { AmountField } from "@/components/shared/amount-field";
+import { AssetLabel } from "@/components/shared/asset-label";
+import { DetailList } from "@/components/shared/detail-list";
+import { Notice } from "@/components/shared/notice";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { formatUnits, formatUsd, parseUnits, unitsToDecimal } from "@/lib/money";
+import type { Asset } from "@/services/api/assets";
+import type { LendingAction, LendingPosition } from "@/services/api/lending";
+import { fullRepayment, safetyMarginPct, withdrawable } from "../lib/loan-math";
+
+interface LoanCardProps {
+  position: LendingPosition;
+  asset: Asset;
+  cash: Asset;
+  cashBalance: bigint | undefined;
+  valueDecimals: number;
+  liquidationRatio: string | null;
+  /** Cost of sending collateral back to Stellar. Undefined when it is not known until the transfer is prepared. */
+  withdrawFee: string | undefined;
+  open: boolean;
+  busy: boolean;
+  onSubmit: (action: LendingAction) => void;
+}
+
+export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, liquidationRatio, withdrawFee, open, busy, onSubmit }: LoanCardProps) {
+  const debt = BigInt(position.debt.amount);
+  const collateral = BigInt(position.collateral.amount);
+  const [action, setAction] = useState<"repay" | "withdraw">();
+  const [text, setText] = useState("");
+
+  const collateralValue = position.collateralValue === null ? null : BigInt(position.collateralValue);
+  const debtValue = position.debtValue === null ? null : BigInt(position.debtValue);
+  const margin = collateralValue !== null && debtValue !== null ? safetyMarginPct(collateralValue, debtValue, liquidationRatio) : undefined;
+
+  const repaying = action === "repay";
+  const unit = repaying ? cash : asset;
+  const decimals = repaying ? position.debt.decimals : position.collateral.decimals;
+  const max = repaying ? fullRepayment(debt) : withdrawable(collateral, collateralValue, debtValue, debt);
+  const amount = parseUnits(text, decimals);
+  const error = text && !amount ? "Enter a valid amount."
+    : amount && max !== undefined && amount > max ? `The most you can ${repaying ? "repay" : "take back"} is ${formatUnits(max, decimals)} ${unit.code}.`
+    : amount && repaying && cashBalance !== undefined && amount > cashBalance ? `You have ${formatUnits(cashBalance, cash.decimals)} ${cash.code}.` : undefined;
+  const ready = open && !busy && !!amount && !error && max !== undefined;
+  const choose = (next: typeof action) => { setAction(next); setText(""); };
+
+  return (
+    <Card className="overview-card grid content-start gap-4 text-sm">
+      <AssetLabel code={asset.code} detail="Collateral for your loan" />
+      <DetailList rows={[
+        ["You owe", `${formatUnits(debt, position.debt.decimals)} ${cash.code}`],
+        ["Collateral", `${formatUnits(collateral, position.collateral.decimals)} ${asset.code}${collateralValue === null ? "" : ` (${formatUsd(collateralValue, valueDecimals)})`}`],
+        [`${asset.code} can fall by`, debt === 0n ? undefined : margin === undefined ? "Unknown" : `${margin}% before it is sold`],
+      ]} />
+      {margin !== undefined && margin < 15 && <Notice tone="error">Your collateral is close to being sold. Repay part of the loan to lower the risk.</Notice>}
+      <div className="flex gap-2" role="group" aria-label="Manage loan">
+        {debt > 0n && <Button variant={repaying ? "default" : "outline"} aria-pressed={repaying} disabled={busy} onClick={() => choose("repay")}>Repay</Button>}
+        <Button variant={action === "withdraw" ? "default" : "outline"} aria-pressed={action === "withdraw"} disabled={busy} onClick={() => choose("withdraw")}>Take back collateral</Button>
+      </div>
+      {action && (
+        <form className="grid gap-3" onSubmit={(event) => {
+          event.preventDefault();
+          if (ready) onSubmit({ type: action, marketId: position.marketId, amount: amount.toString() });
+        }}>
+          <AmountField label={repaying ? "You repay" : "You take back"} code={unit.code} decimals={decimals} value={text} onChange={setText} balance={repaying ? cashBalance : undefined} error={error} disabled={busy} />
+          {max !== undefined && max > 0n && (
+            <button type="button" className="view-link cursor-pointer justify-self-start" disabled={busy} onClick={() => setText(unitsToDecimal(max, decimals))}>
+              {repaying ? "Repay everything" : `Take back the most possible (${formatUnits(max, decimals)} ${asset.code})`}
+            </button>
+          )}
+          {!repaying && <p className="text-muted-foreground">Transfer fee: {withdrawFee === undefined ? "shown before you confirm" : `${formatUnits(withdrawFee, decimals)} ${asset.code}`}.</p>}
+          {repaying && <p className="text-muted-foreground">Repaying everything sends 0.1% extra to cover interest added on the way. Anything left over stays in your lending account, and you can send it back.</p>}
+          {!repaying && max === undefined && <Notice>There is no current price for {asset.code}, so repay the loan before taking collateral back.</Notice>}
+          <Button type="submit" disabled={!ready}>{open ? (repaying ? "Repay loan" : "Take back collateral") : "Not open yet"}</Button>
+        </form>
+      )}
+    </Card>
+  );
+}

@@ -1,3 +1,4 @@
+import { DetailList } from "@/components/shared/detail-list";
 import { Notice } from "@/components/shared/notice";
 import { formatUnits, formatUsd } from "@/lib/money";
 import type { Quote } from "@/services/api/swap";
@@ -17,11 +18,7 @@ export function QuoteSummary({ quote, codeOut, setupFee }: QuoteSummaryProps) {
   ];
   return (
     <>
-      <dl className="grid gap-2 rounded-lg bg-muted/50 p-4 text-sm">
-        {lines.map(([label, value]) => (
-          <div className="flex justify-between gap-4" key={label}><dt className="text-muted-foreground">{label}</dt><dd className="tabular-numbers font-medium">{value}</dd></div>
-        ))}
-      </dl>
+      <DetailList rows={lines} />
       {quote.risk.level === "high" && <Notice tone="error">This trade is large for the market and would get a poor price. Try a smaller amount.</Notice>}
     </>
   );

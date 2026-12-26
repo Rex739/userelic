@@ -11,6 +11,7 @@ const portfolio = (over: Partial<Portfolio> = {}): Portfolio => ({
   valuation: { valueDecimals: 7, items: [
     { assetId: "USDC", value: "50", valuationStatus: "ok" }, { assetId: "CETES", value: "60", valuationStatus: "ok" },
     { assetId: "XLM", value: null, valuationStatus: "unavailable" }] },
+  lendingPositions: [], openFlows: [], idleFunds: [],
   netWorth: { collateralUsd: "0", debtUsd: "0" },
   ...over,
 });

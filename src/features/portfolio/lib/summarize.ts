@@ -1,4 +1,5 @@
 import type { Asset } from "@/services/api/assets";
+import type { IdleFunds, LendingFlow, LendingPosition } from "@/services/api/lending";
 import type { Holding, Portfolio } from "@/services/api/portfolio";
 
 export const CASH_CODE = "USDC";
@@ -18,6 +19,11 @@ export interface PortfolioSummary {
   /** False when a balance, price or loan is missing, so the totals are a lower or incomplete figure. */
   complete: boolean;
   decimals: number;
+  /** Null when loans could not be read. */
+  loans: LendingPosition[] | null;
+  openFlows: LendingFlow[];
+  /** Money in the lending account outside any loan; not part of the totals. Null when it could not be read. */
+  idleFunds: IdleFunds[] | null;
 }
 
 /** Turns the API's portfolio into what the screens show. XLM and unknown assets are left out: they only pay network costs. */
@@ -42,6 +48,6 @@ export function summarizePortfolio(portfolio: Portfolio, assets: Asset[]): Portf
     rows, invested, cash, borrowed, total: invested === null ? null : invested + cash - (borrowed ?? 0n),
     held: rows.every((row) => row.value !== null) ? sum(false) + cash : null,
     complete: rows.every((row) => row.value !== null) && borrowed !== null,
-    decimals: portfolio.valuation.valueDecimals,
+    decimals: portfolio.valuation.valueDecimals, loans: portfolio.lendingPositions, openFlows: portfolio.openFlows, idleFunds: portfolio.idleFunds,
   };
 }

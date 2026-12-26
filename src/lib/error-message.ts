@@ -16,6 +16,11 @@ const messages: Record<string, string> = {
   destination_not_found: "That address does not exist on the Stellar network. Check it and try again.",
   destination_cannot_receive: "That address has not enabled this asset, so it cannot receive it.",
   view_only: "This is a view-only demo, so money cannot be moved.",
+  ltv_above_policy: "That is more than you can safely borrow against this collateral. Borrow less or add collateral.",
+  nav_unavailable: "There is no current price for this collateral, so we cannot lend against it right now.",
+  flow_in_progress: "Finish or cancel your current loan action first.",
+  cannot_cancel: "This step is already being processed, so it can no longer be cancelled.",
+  not_your_wallet: "This wallet belongs to another account. Please sign in again.",
   memo_required: "That address needs a memo. Copy it from the exchange or wallet you are sending to.",
 };
 
