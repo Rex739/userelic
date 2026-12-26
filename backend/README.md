@@ -25,6 +25,7 @@ The OpenAPI document is served at `GET /v1/openapi.json`. Every route documents 
 | `NETWORK` | yes | `mainnet` or `testnet` |
 | `DATABASE_URL` | yes | Postgres connection string |
 | `PORT` | no | default `8080` |
+| `HOST` | no | interface to listen on, default `0.0.0.0` (all). Use `127.0.0.1` behind a reverse proxy on the same machine, so clients cannot bypass it |
 | `USDC_TESTNET_CONTRACT` | when `NETWORK=testnet` | Circle testnet USDC SAC contract id (`C...`) |
 | `SOROBAN_RPC_URL`, `HORIZON_URL` | no | default to the public endpoints for the network |
 | `SOROSWAP_API_KEY`, `SOROSWAP_BASE_URL` | no | Soroswap quotes/builds; default base `https://api.soroswap.finance` |
@@ -55,6 +56,22 @@ wired only when `NETWORK=mainnet`. On testnet:
 
 The registry holds only the configured network's assets: each startup sync deletes rows of the other network. USDC is
 always resolved by its seeded id (mainnet SAC, or `stellar:<USDC_TESTNET_CONTRACT>`), never by asset code.
+
+## Deploying
+
+For an Ubuntu server that already has Postgres, nginx and certbot. Copy this folder to the server, run
+`npx pnpm@10.30.1 install --prod --frozen-lockfile`, and create `.env` readable only by its owner (`chmod 600`) with at least:
+
+```sh
+HOST=127.0.0.1        # only nginx can reach the backend
+TRUST_PROXY=true      # nginx overwrites X-Forwarded-For, so it can be trusted
+DATABASE_URL=postgres://userelic:<openssl rand -hex 24>@127.0.0.1:5432/userelic
+```
+
+Point the domain at the server, then run `sudo DOMAIN=api.example.com deploy/setup-server.sh`. It creates the database, a
+`userelic` systemd service, an nginx site and an HTTPS certificate, and is safe to run again. The service uses
+`../bin/node` when present, otherwise the system's Node, which must be version 26. After changing code or `.env`, run
+`sudo systemctl restart userelic`; logs are in `journalctl -u userelic`.
 
 ## View-only mode
 

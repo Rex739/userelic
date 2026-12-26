@@ -232,3 +232,9 @@ test("lending: hashes, repay margin and arguments", () => {
   for (const bad of [ok.slice(0, 6), [...ok, "--from", "deposit"], [...ok.slice(0, 7), "0"], [...ok.slice(0, 5), "1e3", "--borrow", "1"]])
     assert.throws(() => parseLendingArgs(bad));
 });
+
+test("HOST defaults to every interface and can be limited to this machine", () => {
+  const env = { NETWORK: "mainnet", DATABASE_URL: "postgres://x" };
+  assert.equal(loadConfig(env).host, "0.0.0.0");
+  assert.equal(loadConfig({ ...env, HOST: "127.0.0.1" }).host, "127.0.0.1");
+});

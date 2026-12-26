@@ -44,7 +44,7 @@ export function fakeFetch(routes: Record<string, Handler>): FakeFetch {
 
 export const testConfig: Config = {
   network: "testnet",
-  port: 0,
+  port: 0, host: "127.0.0.1",
   databaseUrl: "postgres://test",
   rpcUrl: "https://soroban-testnet.stellar.org",
   horizonUrl: "https://horizon-testnet.stellar.org",

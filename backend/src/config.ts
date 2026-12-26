@@ -6,6 +6,8 @@ export type Network = "mainnet" | "testnet";
 export interface Config {
   network: Network;
   port: number;
+  /** Interface to listen on (HOST, default all). Use 127.0.0.1 behind a reverse proxy on the same machine. */
+  host: string;
   databaseUrl: string;
   rpcUrl: string;
   horizonUrl: string;
@@ -101,6 +103,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   return {
     network,
     port,
+    host: env.HOST || "0.0.0.0",
     databaseUrl: env.DATABASE_URL,
     rpcUrl: env.SOROBAN_RPC_URL || d.rpc,
     horizonUrl: env.HORIZON_URL || d.horizon,
