@@ -7,6 +7,7 @@ import type { Db } from "./db/client.ts";
 import type { FetchLike } from "./http.ts";
 import { registerCors } from "./cors.ts";
 import { registerViewOnly } from "./view-only.ts";
+import { registerDocs, swaggerOptions } from "./docs.ts";
 import { AppError } from "./errors.ts";
 import { assetRoutes } from "./routes/assets.ts";
 import { healthRoutes } from "./routes/health.ts";
@@ -124,9 +125,8 @@ export function buildApp(deps: Deps): FastifyInstance {
 
   // Plugins first, then every route in a child scope: both plugins hook route registration (onRoute), so only
   // routes declared after them are documented and limited.
-  app.register(swagger, {
-    openapi: { info: { title: "userelic backend", version: "0.1.0" }, servers: [{ url: "/" }] },
-  });
+  app.register(swagger, swaggerOptions);
+  registerDocs(app);
   app.register(rateLimit, {
     // Defaults for every route: 60/min per IP for POST, 300/min for everything else. The proof-of-work routes opt out
     // (config.rateLimit: false) and share the stricter `powLimit` budget instead.

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { testApp, testConfig, fakeFetch } from "./helpers.ts";
 import { loadConfig } from "../src/config.ts";
+import { OPERATIONS } from "../src/docs.ts";
 import { fetchJson } from "../src/http.ts";
 import { AppError } from "../src/errors.ts";
 import { parseArgs, appendEvidence, confirmYes } from "../scripts/roundtrip.ts";
@@ -164,4 +165,29 @@ test("roundtrip: the mainnet gate proceeds only on exactly YES and fails on clos
   assert.equal(await confirmYes(async () => "YES", 2), true);
   for (const a of ["yes", "y", "", "YES ", "no"]) assert.equal(await confirmYes(async () => a, 1), false, JSON.stringify(a));
   await assert.rejects(confirmYes(async () => { throw new Error("stdin closed before an answer was given; nothing was submitted"); }, 1), /stdin closed/);
+});
+
+test("every route is explained in src/docs.ts, and no entry is left over from a removed route", async () => {
+  const app = await testApp();
+  const doc = (await app.inject({ url: "/v1/openapi.json" })).json();
+  const routes = Object.entries<any>(doc.paths).flatMap(([path, item]) => Object.keys(item).map((m) => `${m.toUpperCase()} ${path}`));
+  assert.deepEqual(routes.sort(), Object.keys(OPERATIONS).sort());
+  const quote = doc.paths["/v1/swap/quote"].post;
+  assert.deepEqual([quote.tags, quote.summary, quote.security], [["Trading"], "1. Get a price", undefined]);
+  assert.equal(quote.requestBody.content["application/json"].schema.example.side, "buy");
+  // Exactly the routes that read the login token have a padlock.
+  for (const [path, item] of Object.entries<any>(doc.paths))
+    for (const op of Object.values<any>(item)) assert.equal(!!op.security, path.startsWith("/v1/me"), path);
+  await app.close();
+});
+
+test("GET /docs serves the interactive page from this server only, also in view-only mode", async () => {
+  const app = await testApp({ config: { ...testConfig, viewOnlyAddress: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN" } });
+  const page = await app.inject({ url: "/docs/" });
+  assert.equal(page.statusCode, 200);
+  assert.match(page.headers["content-type"] as string, /text\/html/);
+  assert.match(page.headers["content-security-policy"] as string, /default-src 'self'/);
+  assert.doesNotMatch(page.body, /(src|href)="https?:/);
+  assert.equal((await app.inject({ url: "/docs/static/swagger-ui-bundle.js" })).statusCode, 200);
+  await app.close();
 });

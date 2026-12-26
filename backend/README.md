@@ -16,7 +16,7 @@ pnpm typecheck
 pnpm test                     # all test files; no network needed (PGlite + fake fetch)
 ```
 
-The OpenAPI document is served at `GET /v1/openapi.json`. Every route documents its `200` response and the shared error body (`4XX`/`5XX`: `{ error: { code, message, details? } }`) so a typed client can be generated from it; response objects are open (extra fields such as provider `details` are never stripped).
+Interactive documentation (Swagger UI) is at `/docs`, live at https://api.userelic.app/docs. The OpenAPI document behind it is served at `GET /v1/openapi.json`; the texts and examples for each route are in `src/docs.ts`. Every route documents its `200` response and the shared error body (`4XX`/`5XX`: `{ error: { code, message, details? } }`) so a typed client can be generated from it; response objects are open (extra fields such as provider `details` are never stripped).
 
 ## Environment variables
 

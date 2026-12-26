@@ -1,0 +1,152 @@
+import swaggerUi from "@fastify/swagger-ui";
+import type { SwaggerOptions } from "@fastify/swagger";
+import type { FastifyInstance } from "fastify";
+
+/** Where the interactive documentation is served. The document itself is at /v1/openapi.json. */
+export const DOCS_PATH = "/docs";
+
+const INTRO = `
+Buy, sell, hold and borrow against tokenized real-world assets with USDC on Stellar.
+
+### Amounts
+Every amount is a **whole number in the asset's smallest unit, sent as a string**. With 7 decimals, \`"10000000"\` is 1 USDC.
+\`null\` means *unknown*. Never show it as zero.
+
+### Signing in
+Routes with a padlock need the user's Privy access token: \`Authorization: Bearer <token>\`. Use **Authorize** to try them here.
+Never paste a token into a page you do not trust.
+
+### Moving money
+The backend never holds a user's key. A request that moves money returns \`signing\` entries; the user's wallet signs them and
+the matching \`submit\` or \`sign\` route takes the result.
+* \`stellar_tx\`: sign \`xdr\` for \`networkPassphrase\` and send it back as \`signedXdr\`.
+* \`sep53_message\`: sign \`message\` (SEP-53) and send the base64 \`signature\`.
+
+### Errors
+Every error is \`{ "error": { "code", "message", "details"? } }\`. Decide on \`code\`; \`message\` is for people and may change.
+
+### Limits
+Per IP address and minute: 60 POST requests and 300 others. Starting a lending action or refreshing a flow: 5 in total.
+
+### View-only servers
+When \`wallet.status\` is \`view_only\`, everyone sees one public account, and every request that could move money is 403 \`view_only\`.
+`.trim();
+
+const TAGS = {
+  Wallet: "Sign-up, the user's wallet, USDC setup and withdrawals.",
+  Assets: "What can be bought and sold.",
+  Trading: "Buy or sell in three calls: quote, build, submit.",
+  Portfolio: "Balances, values and activity of an address.",
+  Liquidity: "Compare the ways to turn a holding into USDC.",
+  Lending: "Borrow USDC against a holding, through Templar. Mainnet only.",
+  Flows: "Lending actions take several steps. A flow tracks them and says what to sign next.",
+  System: "Status of the service.",
+} as const;
+
+interface OperationDoc {
+  tag: keyof typeof TAGS;
+  summary: string;
+  description?: string;
+  /** Needs the user's Privy token. */
+  auth?: true;
+  /** An example request body. */
+  example?: object;
+}
+
+const CETES = "stellar:CAL6ER2TI6CTRAY6BFXWNWA7WTYXUXTQCHUBCIBU5O6KM3HJFG6Z6VXV";
+const ADDRESS = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
+const QUOTE_ID = "3f0c2a52-7d0f-4c59-9d53-0d2f6d0f6a11";
+const MARKET = "ixlmcetes-ixlmusdc.v1.tmplr.near";
+
+/** One entry per route, keyed by method and path. A test fails when a route has none. */
+export const OPERATIONS: Record<string, OperationDoc> = {
+  "GET /v1/health": { tag: "System", summary: "Service status", description: "The network in use, and whether each provider is configured and reachable. Provider checks are cached for 30 seconds." },
+
+  "POST /v1/me/wallet": {
+    tag: "Wallet", auth: true, summary: "Sign up, or get the wallet",
+    description: "Call after every login. The first call creates the user's one Stellar wallet; later calls return the same one.\n\n`wallet.status`: `activating` (being opened on the network, poll `GET /v1/me`), `active`, `unfunded` (this server does not open accounts) or `view_only`.",
+  },
+  "GET /v1/me": { tag: "Wallet", auth: true, summary: "The signed-in user", description: "404 `user_not_found` before the first `POST /v1/me/wallet`." },
+  "POST /v1/me/wallet/usdc": { tag: "Wallet", auth: true, summary: "Prepare the wallet to receive USDC", description: "A Stellar wallet must accept USDC once before it can receive any. Returns `ready: true` when nothing is needed, otherwise a transaction to sign. Call this before showing a deposit address." },
+  "POST /v1/me/wallet/usdc/submit": { tag: "Wallet", auth: true, summary: "Submit the signed USDC setup", example: { signedXdr: "AAAAAg…" } },
+  "POST /v1/me/wallet/withdraw": {
+    tag: "Wallet", auth: true, summary: "Build a withdrawal",
+    description: "Returns a transaction to sign. Refused first when the money could not arrive: `destination_not_found`, `destination_cannot_receive`, `memo_required`. deJAAA and deJTRSY are `withdraw_unsupported`: sell them first.",
+    example: { assetId: "stellar:CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75", amount: "10000000", destination: ADDRESS, memo: { type: "text", value: "12345" } },
+  },
+  "POST /v1/me/wallet/withdraw/submit": { tag: "Wallet", auth: true, summary: "Submit the signed withdrawal", example: { signedXdr: "AAAAAg…" } },
+
+  "GET /v1/assets": { tag: "Assets", summary: "List assets", description: "Each asset has a state per route: `live` (proven with a real transaction), `unverified` (built, not proven yet) or `disabled`." },
+
+  "POST /v1/swap/quote": {
+    tag: "Trading", summary: "1. Get a price",
+    description: "`amount` is what the user pays: USDC for `buy`, the asset for `sell`. Changes nothing. A quote expires quickly (`expiresAt`). `minOut` is the least the user can receive. Do not offer a trade whose `risk.level` is `high`.",
+    example: { assetId: CETES, side: "buy", amount: "10000000" },
+  },
+  "POST /v1/swap/build": {
+    tag: "Trading", summary: "2. Build the transaction",
+    description: "Returns what to sign. When the wallet first has to accept the asset or pay the setup fee, only that is returned (`steps` has no `swap`): submit it, then quote and build again.",
+    example: { quoteId: QUOTE_ID, address: ADDRESS },
+  },
+  "POST /v1/swap/submit": {
+    tag: "Trading", summary: "3. Submit the signed transaction",
+    description: "Waits for the network. Status `submitted` means the result is not known yet: send the same request again, which can never trade twice.",
+    example: { quoteId: QUOTE_ID, address: ADDRESS, signedXdr: "AAAAAg…" },
+  },
+
+  "GET /v1/portfolio/{address}": { tag: "Portfolio", summary: "Balances, loans and value", description: "Parts that could not be read are `null` and named, never zero. Values use net asset values or oracle prices, not exchange quotes." },
+  "GET /v1/transactions/{address}": { tag: "Portfolio", summary: "Activity, newest first", description: "Pass `nextCursor` as `cursor` for the next page." },
+
+  "POST /v1/liquidity/compare": {
+    tag: "Liquidity", summary: "Compare ways to get USDC",
+    description: "Ranks selling, redeeming and borrowing for a holding. Routes that cannot be used now are listed with `available: false` and a reason.",
+    example: { assetId: CETES, amount: "100000000" },
+  },
+
+  "GET /v1/lending/markets": { tag: "Lending", summary: "List loan markets", description: "Interest, available USDC and the ratios at which collateral is sold." },
+  "POST /v1/lending/account": { tag: "Lending", summary: "Open a lending account", description: "Returns the account, or a flow with one message to sign when it does not exist yet. The other lending routes also do this when needed.", example: { address: ADDRESS } },
+  "POST /v1/lending/deposit": { tag: "Lending", summary: "Add collateral", description: "Starts a flow. `amount` is in the collateral asset.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
+  "POST /v1/lending/borrow": {
+    tag: "Lending", summary: "Borrow USDC",
+    description: "Starts a flow. `collateralAmount` adds collateral in the same action. A loan may be at most 50% of the collateral's value (`ltv_above_policy`).",
+    example: { address: ADDRESS, marketId: MARKET, collateralAmount: "1000000000", borrowAmount: "10000000" },
+  },
+  "POST /v1/lending/repay": { tag: "Lending", summary: "Repay a loan", description: "Starts a flow. `amount` is in USDC.", example: { address: ADDRESS, marketId: MARKET, amount: "10000000" } },
+  "POST /v1/lending/withdraw": { tag: "Lending", summary: "Take back collateral", description: "Starts a flow. `amount` is in the collateral asset.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
+
+  "GET /v1/flows/{id}": { tag: "Flows", summary: "Progress of an action", description: "Poll while `status` is `active` and the current step has nothing to sign. A request to sign that has run out is marked `expired: true`." },
+  "POST /v1/flows/{id}/sign": { tag: "Flows", summary: "Send a signature", description: "Send exactly one: `signedXdr` for a `stellar_tx`, `signature` for a `sep53_message`.", example: { signature: "base64…" } },
+  "POST /v1/flows/{id}/refresh": { tag: "Flows", summary: "Renew an expired request to sign" },
+};
+
+/** Options for @fastify/swagger: the introduction, and each route's entry merged into its schema for the document only. */
+export const swaggerOptions: SwaggerOptions = {
+  openapi: {
+    info: { title: "userelic API", version: "0.1.0", description: INTRO },
+    servers: [{ url: "/", description: "This server" }],
+    tags: Object.entries(TAGS).map(([name, description]) => ({ name, description })),
+    components: { securitySchemes: { privy: { type: "http", scheme: "bearer", bearerFormat: "JWT", description: "The user's Privy access token" } } },
+  },
+  transform: ({ schema, url, route }) => {
+    const doc = OPERATIONS[`${String(route.method)} ${url.replace(/:(\w+)/g, "{$1}")}`];
+    if (!doc) return { schema, url };
+    const { tag, summary, description, auth, example } = doc;
+    return {
+      url,
+      schema: {
+        ...schema, tags: [tag], summary, ...(description ? { description } : {}), ...(auth ? { security: [{ privy: [] }] } : {}),
+        ...(example && schema?.body ? { body: { ...(schema.body as object), example } } : {}),
+      },
+    };
+  },
+};
+
+/** The interactive page. Its files are bundled, so it loads nothing from other sites. */
+export function registerDocs(app: FastifyInstance): void {
+  app.register(swaggerUi, {
+    routePrefix: DOCS_PATH,
+    staticCSP: true,
+    theme: { title: "userelic API", css: [{ filename: "userelic.css", content: ".swagger-ui .topbar { display: none }" }] },
+    uiConfig: { docExpansion: "list", displayRequestDuration: true, tryItOutEnabled: false, persistAuthorization: false },
+  });
+}
