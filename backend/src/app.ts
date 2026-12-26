@@ -48,7 +48,7 @@ export interface Deps {
 
 /**
  * Production clients. Templar (and the price, borrow and positions sources built on it) is wired only on mainnet
- * (its prices without an API key, as that read is public; everything else needs the key):
+ * (its markets and prices without an API key, as those reads are public; accounts and transactions need the key):
  * Templar lends on NEAR mainnet against Stellar mainnet assets, and the universal account derived from a G key is the
  * same on both networks, so a testnet deployment must never reach it.
  */
@@ -57,8 +57,8 @@ export function createClients(config: Config, fetchFn: FetchLike, db: Db): Clien
   const clients: Clients = { stellar, soroswap: new SoroswapClient(config, fetchFn) };
   if (config.network === "mainnet") {
     const templar = new TemplarClient(config, fetchFn);
-    clients.prices = templar;
-    if (config.templarApiKey) Object.assign(clients, { templar, borrow: templar, positions: new TemplarPositionsSource(templar) });
+    Object.assign(clients, { templar, prices: templar });
+    if (config.templarApiKey) Object.assign(clients, { borrow: templar, positions: new TemplarPositionsSource(templar) });
   }
   if (config.privyAppId && config.privyAppSecret)
     clients.privy = new PrivyClient(config.privyAppId, config.privyAppSecret, fetchFn);

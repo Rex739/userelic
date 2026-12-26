@@ -12,15 +12,20 @@ import { registry } from "../registry/service.ts";
 import { LendingFlows, parseLendingBody } from "../flows/lending.ts";
 import type { LendingBody } from "../flows/lending.ts";
 import { flowEngine } from "./flows.ts";
+import { assertOwner } from "./owner.ts";
 
 /** Kept for callers/tests: the shared proof-of-work budget (app.ts POW_LIMIT_PER_MIN). */
 export const ACCOUNT_RATE_LIMIT_PER_MIN = 5;
 const AccountBody = Type.Object({ address: Type.String() });
 // Amounts are validated by parseAmount (invalid_amount) and the address by StrKey (invalid_address), not the schema.
 const LendingBodySchema = Type.Object({
-  address: Type.String(), marketId: Type.String({ minLength: 1 }), amount: Type.Optional(Type.String()),
+  address: Type.String(),
+  marketId: Type.String({ minLength: 1, description: "A `marketId` from `GET /v1/lending/markets`. Never hardcode it." }),
+  amount: Type.Optional(Type.String()),
   collateralAmount: Type.Optional(Type.String()), borrowAmount: Type.Optional(Type.String()),
+  fromAccount: Type.Optional(Type.Boolean()),
 });
+const ReturnBody = Type.Object({ address: Type.String(), assetId: Type.String() });
 /**
  * Templar lends on NEAR mainnet against Stellar mainnet assets; its bridge is hard-wired to stellar:mainnet and the
  * universal account derived from a G key is the same on both networks. On testnet every lending route refuses.
@@ -34,6 +39,14 @@ const notConfigured = () => new AppError(503, "provider_not_configured", "templa
 export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteHook) {
   // Proof-of-work routes: one shared 5/min per-IP budget (powLimit) instead of the global defaults.
   const pow = { config: { rateLimit: false as const }, onRequest: powLimit };
+  // Anyone may read markets; opening accounts and moving money needs our Templar key.
+  const canLend = !!deps.config.templarApiKey && !deps.config.viewOnlyAddress;
+  const lendingClient = () => {
+    if (!deps.clients.templar || !deps.config.templarApiKey) throw notConfigured();
+    return deps.clients.templar;
+  };
+
+  const lendingFlows = () => new LendingFlows({ templar: lendingClient(), engine: flowEngine(deps), prices: deps.clients.prices, now: deps.now });
 
   app.get("/v1/lending/markets", { schema: { response: responses(MarketsResponse) } }, async (req) => {
     assertLendingNetwork(deps.config);
@@ -43,6 +56,9 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
     if (!templar && !(blend && pools.length)) throw notConfigured();
     const markets: object[] = [];
     if (templar) {
+      // Null for an asset means it cannot be moved in or out right now.
+      const bridge = await templar.bridgeTokens().catch((err) => { req.log.warn({ err }, "bridge tokens unavailable"); });
+      const transfer = (id: string | null) => (id && bridge?.get(id)) || null;
       for (const m of await templar.markets()) {
         if (m.status !== undefined && m.status !== "active") continue;
         let view;
@@ -61,7 +77,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
             if (!(e instanceof AppError && e.code === "unknown_asset")) throw e; // not in this network's registry
           }
         }
-        markets.push({ ...view, state });
+        markets.push({ ...view, state, collateralBridge: transfer(view.collateralAssetId), borrowBridge: transfer(view.borrowAssetId) });
       }
     }
     if (blend) {
@@ -74,7 +90,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
         }
       }
     }
-    return { markets };
+    return { markets, borrowingOpen: canLend };
   });
 
   // Universal account for a Stellar key: exists, or an `account` flow whose one step is the SEP-53 create message.
@@ -85,8 +101,8 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
     assertLendingNetwork(deps.config);
     const { address } = req.body as { address: string };
     if (!isStellarAccount(address)) throw badRequest("invalid_address", "expected a Stellar G... account address");
-    const templar = deps.clients.templar;
-    if (!templar) throw notConfigured();
+    const templar = lendingClient();
+    await assertOwner(deps, req, address);
     const { accountId, exists } = await templar.uaDerive(address);
     if (exists) return { accountId, exists };
     const flow = await flowEngine(deps).start(deps.db, "account", address, { accountId, accountExists: false });
@@ -101,10 +117,18 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
     }, async (req) => {
       assertLendingNetwork(deps.config);
       const input = parseLendingBody(type, req.body as LendingBody);
-      const templar = deps.clients.templar;
-      if (!templar) throw notConfigured();
-      return new LendingFlows({ templar, engine: flowEngine(deps), prices: deps.clients.prices, now: deps.now })
-        .start(deps.db, type, input);
+      const flows = lendingFlows();
+      await assertOwner(deps, req, input.address);
+      return flows.start(deps.db, type, input);
     });
   }
+
+  // Money loose in the lending account (portfolio `idleFunds`) goes back to the user's Stellar address.
+  app.post("/v1/lending/return", { schema: { body: ReturnBody, response: responses(FlowResponse) }, ...pow }, async (req) => {
+    assertLendingNetwork(deps.config);
+    const { address, assetId } = req.body as { address: string; assetId: string };
+    const flows = lendingFlows();
+    await assertOwner(deps, req, address);
+    return flows.returnFunds(deps.db, address, assetId);
+  });
 }

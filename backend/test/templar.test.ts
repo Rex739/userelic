@@ -150,9 +150,16 @@ test("provider 5xx and timeouts surface as provider_unavailable naming templar",
   await assert.rejects(c.markets(), (e: any) => e.status === 502 && e.code === "provider_unavailable" && e.details.provider === "templar");
 });
 
-test("client without an API key throws 503 provider_not_configured", async () => {
-  const c = new TemplarClient({ ...cfg, templarApiKey: undefined }, fakeFetch({}));
-  await assert.rejects(c.markets(), { status: 503, code: "provider_not_configured" });
+test("without an API key public reads work, and accounts and transactions are 503 provider_not_configured", async () => {
+  const ff = fakeFetch({ [`GET ${B}/markets`]: () => fx("markets") });
+  const c = new TemplarClient({ ...cfg, templarApiKey: undefined }, ff);
+  assert.ok((await c.markets()).length > 0);
+  const refused = { status: 503, code: "provider_not_configured" };
+  await assert.rejects(c.uaDerive(G), refused);
+  await assert.rejects(c.uaConfig(), refused);
+  await assert.rejects(c.prepare("borrow", {}), refused);
+  await assert.rejects(c.submit({ kind: "ua_create", payload: "x" }, "key"), refused);
+  assert.equal(ff.calls.length, 1); // refused before any request
 });
 
 test("prices maps templar ids to registry ids with exact decimal usd", async () => {
@@ -205,11 +212,11 @@ test("borrowOptions: markets with the asset as collateral and Stellar USDC as bo
 const mainnetApp = (routes: Parameters<typeof fakeFetch>[0], withKey = true) => {
   const ff = fakeFetch(routes);
   const config = withKey ? cfg : { ...cfg, templarApiKey: undefined };
-  return testApp({ config, fetch: ff, clients: withKey ? { templar: new TemplarClient(config, ff) } : {} });
+  return testApp({ config, fetch: ff, clients: { templar: new TemplarClient(config, ff) } });
 };
 
 test("GET /v1/lending/markets shows exact ratios, apr, state and caps", async () => {
-  const app = await mainnetApp({ [`GET ${B}/markets`]: () => fx("markets") });
+  const app = await mainnetApp({ [`GET ${B}/markets`]: () => fx("markets"), [`GET ${B}/bridge/tokens`]: () => fx("bridge-tokens") });
   const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
   assert.equal(res.statusCode, 200);
   const { markets } = res.json();
@@ -220,6 +227,7 @@ test("GET /v1/lending/markets shows exact ratios, apr, state and caps", async ()
     maintenanceRatio: "1.07", liquidationRatio: "1.05", borrowAprPct: "8.13",
     availableLiquidity: "1289599991520", minBorrow: "10000000",
     oracle: { accountId: "lst.oracle.tmplr.near", kind: "lst" }, state: "unverified",
+    collateralBridge: null, borrowBridge: { withdrawFee: "0", minDeposit: "100000", minWithdraw: "1" },
   });
   const x = markets.find((y: any) => y.marketId === "ixlm-ixlmusdc-1.v1.tmplr.near");
   assert.equal(x.collateralAssetId, null); // unmapped collateral
@@ -229,11 +237,23 @@ test("GET /v1/lending/markets shows exact ratios, apr, state and caps", async ()
   assert.equal(x.minBorrow, null);
 });
 
-test("GET /v1/lending/markets without a templar key is 503 provider_not_configured", async () => {
-  const app = await mainnetApp({}, false);
+test("without a templar key markets are listed with borrowing closed, and lending is 503", async () => {
+  const app = await mainnetApp({ [`GET ${B}/markets`]: () => fx("markets") }, false);
   const res = await app.inject({ method: "GET", url: "/v1/lending/markets" });
-  assert.equal(res.statusCode, 503);
-  assert.equal(res.json().error.code, "provider_not_configured");
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().markets.length, 2);
+  assert.equal(res.json().borrowingOpen, false);
+  const start = await app.inject({ method: "POST", url: "/v1/lending/repay", payload: { address: G, marketId: MARKET, amount: "1" } });
+  assert.deepEqual([start.statusCode, start.json().error.code], [503, "provider_not_configured"]);
+});
+
+test("borrowing is open with a key, and closed in view-only mode", async () => {
+  for (const [viewOnlyAddress, open] of [[undefined, true], [G, false]] as const) {
+    const config = { ...cfg, viewOnlyAddress };
+    const ff = fakeFetch({ [`GET ${B}/markets`]: () => fx("markets") });
+    const app = await testApp({ config, fetch: ff, clients: { templar: new TemplarClient(config, ff) } });
+    assert.equal((await app.inject("/v1/lending/markets")).json().borrowingOpen, open);
+  }
 });
 
 test("GET /v1/lending/markets upstream failure is 502 provider_unavailable", async () => {
@@ -370,6 +390,9 @@ test("createClients wires Templar (and its price/borrow/positions sources) only 
   assert.ok(t.stellar && t.soroswap);
   const m = createClients({ ...cfg }, fakeFetch({}), db);
   assert.ok(m.templar && m.prices && m.borrow && m.positions);
+  const noKey = createClients({ ...cfg, templarApiKey: undefined }, fakeFetch({}), db);
+  assert.ok(noKey.templar && noKey.prices);
+  assert.ok(!noKey.borrow && !noKey.positions); // both would promise something only a key can deliver
 });
 
 test("ASSET_TABLE maps USTRY, CETES and deJTRSY to their Templar ids with registry decimals", async () => {

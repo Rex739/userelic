@@ -54,7 +54,7 @@ export const quotes = pgTable("quotes", {
 export const flows = pgTable("flows", {
   id: uuid("id").primaryKey().defaultRandom(),
   address: text("address").notNull(),
-  type: text("type", { enum: ["deposit", "borrow", "repay", "withdraw", "account"] }).notNull(),
+  type: text("type", { enum: ["deposit", "borrow", "repay", "withdraw", "return", "account"] }).notNull(),
   marketId: text("market_id"),
   params: jsonb("params").notNull().default({}),
   status: text("status", { enum: ["active", "succeeded", "failed"] }).notNull(),

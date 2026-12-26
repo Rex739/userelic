@@ -16,6 +16,8 @@ Every amount is a **whole number in the asset's smallest unit, sent as a string*
 Routes with a padlock need the user's Privy access token: \`Authorization: Bearer <token>\`. Use **Authorize** to try them here.
 Never paste a token into a page you do not trust.
 
+Starting, signing or cancelling a lending action for a wallet created here also needs its owner's token.
+
 ### Moving money
 The backend never holds a user's key. A request that moves money returns \`signing\` entries; the user's wallet signs them and
 the matching \`submit\` or \`sign\` route takes the result.
@@ -103,9 +105,9 @@ export const OPERATIONS: Record<string, OperationDoc> = {
     example: { assetId: CETES, amount: "100000000" },
   },
 
-  "GET /v1/lending/markets": { tag: "Lending", summary: "List loan markets", description: "Interest, available USDC and the ratios at which collateral is sold." },
+  "GET /v1/lending/markets": { tag: "Lending", summary: "List loan markets", description: "Interest, available USDC and the ratios at which collateral is sold.\n\n`marketId` names one market: a pair of collateral and borrowed asset. Pass it unchanged to the other lending routes. For Templar it is the address of the market's contract on NEAR, not a web link: `ixlmcetes-ixlmusdc.v1.tmplr.near` lends USDC against CETES. Templar decides these ids, so always read them from here.\n\n`collateralBridge` is null when the collateral cannot be sent in from Stellar. `borrowingOpen` is false when this server cannot start loans." },
   "POST /v1/lending/account": { tag: "Lending", summary: "Open a lending account", description: "Returns the account, or a flow with one message to sign when it does not exist yet. The other lending routes also do this when needed.", example: { address: ADDRESS } },
-  "POST /v1/lending/deposit": { tag: "Lending", summary: "Add collateral", description: "Starts a flow. `amount` is in the collateral asset.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
+  "POST /v1/lending/deposit": { tag: "Lending", summary: "Add collateral", description: "Starts a flow. `amount` is in the collateral asset. Refused with 400 `deposit_unsupported` when the market's `collateralBridge` is null.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
   "POST /v1/lending/borrow": {
     tag: "Lending", summary: "Borrow USDC",
     description: "Starts a flow. `collateralAmount` adds collateral in the same action. A loan may be at most 50% of the collateral's value (`ltv_above_policy`).",
@@ -114,9 +116,12 @@ export const OPERATIONS: Record<string, OperationDoc> = {
   "POST /v1/lending/repay": { tag: "Lending", summary: "Repay a loan", description: "Starts a flow. `amount` is in USDC.", example: { address: ADDRESS, marketId: MARKET, amount: "10000000" } },
   "POST /v1/lending/withdraw": { tag: "Lending", summary: "Take back collateral", description: "Starts a flow. `amount` is in the collateral asset.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
 
+  "POST /v1/lending/return": { tag: "Lending", summary: "Send leftover money back to Stellar", description: "Starts a flow that returns all of one asset listed in the portfolio's `idleFunds`: what a failed or cancelled action left in the lending account.", example: { address: ADDRESS, assetId: CETES } },
+
   "GET /v1/flows/{id}": { tag: "Flows", summary: "Progress of an action", description: "Poll while `status` is `active` and the current step has nothing to sign. A request to sign that has run out is marked `expired: true`." },
   "POST /v1/flows/{id}/sign": { tag: "Flows", summary: "Send a signature", description: "Send exactly one: `signedXdr` for a `stellar_tx`, `signature` for a `sep53_message`.", example: { signature: "base64…" } },
   "POST /v1/flows/{id}/refresh": { tag: "Flows", summary: "Renew an expired request to sign" },
+  "POST /v1/flows/{id}/cancel": { tag: "Flows", summary: "Cancel an action", description: "Only while it waits for a signature; otherwise 409 `cannot_cancel`." },
 };
 
 /** Options for @fastify/swagger: the introduction, and each route's entry merged into its schema for the document only. */

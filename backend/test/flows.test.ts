@@ -5,7 +5,9 @@ import { Keypair, Networks, Transaction, TransactionBuilder, nativeToScVal } fro
 import { and, eq } from "drizzle-orm";
 import type { Config } from "../src/config.ts";
 import type { Db } from "../src/db/client.ts";
-import { flowSteps } from "../src/db/schema.ts";
+import { flowSteps, users } from "../src/db/schema.ts";
+import { AppError } from "../src/errors.ts";
+import type { PrivyClient } from "../src/providers/privy.ts";
 import { FlowEngine, openFlowViews } from "../src/flows/engine.ts";
 import * as engineModule from "../src/flows/engine.ts";
 import { startWorker } from "../src/flows/worker.ts";
@@ -39,6 +41,13 @@ const CCOLL = "1000000000"; // 100 USTRY at 1.05 = 105 USD -> at most 52.5 USDC
 const cmarket = () => ({ ...fx("markets").data[0], marketId: CMARKET, name: "USTRY/USDC", collateralAsset: USTRY_T });
 const T0 = Date.parse("2026-12-17T00:00:00Z");
 
+// The live bridge does not list USTRY; these tests exercise the path for an asset it does list.
+const USTRY_BRIDGE = {
+  chain: "stellar:mainnet", defuseAssetId: "stellar:mainnet:USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC",
+  minDepositAmount: "100000", minWithdrawalAmount: "1", withdrawalFee: "0",
+};
+const idle = (assetId: string, balance: string | null) => ({ assetId, custody: "intents", balance, balanceUsd: 0, unavailable: balance === null });
+
 const nearTx = (description: string, receiverId = "v2_1.omni.hot.tg") => ({
   chain: "near", description, receiverId,
   actions: [{ type: "FunctionCall", methodName: "mt_transfer_call", args: { receiver_id: MARKET, amount: "1" }, gas: "100000000000000", deposit: "1" }],
@@ -47,7 +56,7 @@ const nearTx = (description: string, receiverId = "v2_1.omni.hot.tg") => ({
 type Handler = (req: Request) => Response | object;
 
 /** Fake Templar + Horizon + Stellar RPC + NEAR RPC with mutable state; RPC is dispatched by JSON-RPC method. */
-async function world(o: { exists?: boolean; db?: Db; stellarOpts?: { pollIntervalMs?: number; pollCapMs?: number } } = {}) {
+async function world(o: { exists?: boolean; db?: Db; privy?: PrivyClient; stellarOpts?: { pollIntervalMs?: number; pollCapMs?: number } } = {}) {
   const kp = Keypair.random();
   const G = kp.publicKey();
   const clock = { ms: T0 };
@@ -56,6 +65,8 @@ async function world(o: { exists?: boolean; db?: Db; stellarOpts?: { pollInterva
   const s = {
     exists: o.exists ?? true,
     deposits: [] as object[],
+    idle: [] as object[],
+    bridgeTokens: [...fx("bridge-tokens").tokens, USTRY_BRIDGE] as object[],
     withdrawStatus: "PENDING",
     positions: { ...fx("positions").data, borrowPositions: [] as object[] },
     pricesAt: () => Math.floor(clock.ms / 1000),
@@ -79,6 +90,8 @@ async function world(o: { exists?: boolean; db?: Db; stellarOpts?: { pollInterva
       s.exists ? fx("ua-state") : Response.json({ status: 404 }, { status: 404 }),
     [`GET ${B}/relay/universal-account/config`]: () => ({ ...fx("ua-config"), pow_difficulty: 4 }),
     [`GET ${B}/relay/accounts/${ACCT}/universal-account/keys/Sep53%3A${G}/execution-parameters`]: () => fx("execution-parameters"),
+    [`GET ${B}/bridge/tokens`]: () => ({ tokens: s.bridgeTokens }),
+    [`GET ${B}/accounts/${ACCT}/balances`]: () => ({ data: s.idle }),
     [`GET ${B}/bridge/deposit/address`]: () => fx("deposit-address"),
     [`GET ${B}/bridge/deposit/status`]: () => ({ deposits: s.deposits }),
     [`POST ${B}/lending/borrow/prepare`]: prep,
@@ -110,7 +123,7 @@ async function world(o: { exists?: boolean; db?: Db; stellarOpts?: { pollInterva
   const db = o.db ?? (await testDb());
   const templar = new TemplarClient(cfg, ff);
   const stellar = new StellarClient(cfg, ff, o.stellarOpts ?? { pollIntervalMs: 0, pollCapMs: 20 });
-  const app = await testApp({ config: cfg, db, fetch: ff, now, clients: { templar, stellar }, ...(process.env.FLOW_LOG ? { logger: { level: "error" } } : {}) });
+  const app = await testApp({ config: cfg, db, fetch: ff, now, clients: { templar, stellar, ...(o.privy ? { privy: o.privy } : {}) }, ...(process.env.FLOW_LOG ? { logger: { level: "error" } } : {}) });
   const engine = () => new FlowEngine({ config: cfg, templar: new TemplarClient(cfg, ff), stellar, fetch: ff, now });
   const submits = () => inner.calls.filter((r) => r.method === "POST" && r.url.startsWith(`${B}/relay/submissions`));
   const prepares = () => inner.calls.filter((r) => r.method === "POST" && /prepare$/.test(new URL(r.url).pathname));
@@ -747,4 +760,97 @@ test("PoW-heavy routes share one 5/min budget per IP: 3 account + 3 deposit -> t
   assert.deepEqual(codes, [200, 200, 200, 200, 200, 429]);
   const id = "00000000-0000-4000-8000-000000000000";
   assert.equal((await w.post(`/v1/flows/${id}/refresh`, {})).statusCode, 429); // same budget
+});
+
+// ---- recovery: money left in the lending account ----
+
+test("an asset the bridge does not list, or too little of one, is refused before anything is created", async () => {
+  const w = await world();
+  const borrow = (collateralAmount: string) => w.post("/v1/lending/borrow", { address: w.G, marketId: CMARKET, collateralAmount, borrowAmount: "10000000" });
+  const small = await borrow("99999");
+  assert.deepEqual([small.statusCode, small.json().error.code], [400, "below_bridge_minimum"]);
+  const other = await world();
+  other.s.bridgeTokens = fx("bridge-tokens").tokens;
+  const res = await other.post("/v1/lending/borrow", { address: other.G, marketId: CMARKET, collateralAmount: CCOLL, borrowAmount: "10000000" });
+  assert.deepEqual([res.statusCode, res.json().error.code], [400, "deposit_unsupported"]);
+  assert.deepEqual(await openFlowViews(other.db, other.G), []);
+});
+
+test("cancel stops a flow that waits for a signature, after which nothing can be signed", async () => {
+  const w = await world();
+  const v = await startWithdraw(w);
+  const c = await w.post(`/v1/flows/${v.id}/cancel`, {});
+  assert.equal(c.statusCode, 200, c.body);
+  assert.equal(c.json().status, "failed");
+  assert.equal(current(c.json()).error.code, "cancelled");
+  assert.equal((await signCurrent(w, v)).statusCode, 409);
+  assert.equal((await w.post(`/v1/flows/${v.id}/cancel`, {})).json().error.code, "cannot_cancel");
+  assert.equal(w.submits().length, 0);
+});
+
+test("a submission in flight cannot be cancelled", async () => {
+  const w = await world();
+  const v = await startWithdraw(w);
+  w.s.submit = () => Response.json(fx("submission-202"), { status: 202 });
+  await signCurrent(w, v);
+  assert.equal((await w.post(`/v1/flows/${v.id}/cancel`, {})).statusCode, 409);
+});
+
+test("return sends all of an idle asset back to Stellar; not while another action is open, and not when there is none", async () => {
+  const w = await world();
+  const back = (assetId = USTRY_ID) => w.post("/v1/lending/return", { address: w.G, assetId });
+  assert.equal((await back()).json().error.code, "nothing_to_return");
+  w.s.idle = [{ ...idle(USTRY_T, "7"), custody: "wallet" }, idle(USTRY_T, CCOLL)];
+  const v = await startWithdraw(w);
+  const busy = await back();
+  assert.deepEqual([busy.statusCode, busy.json().error.code], [409, "flow_in_progress"]);
+  await w.post(`/v1/flows/${v.id}/cancel`, {});
+  const res = await back();
+  assert.equal(res.statusCode, 200, res.body);
+  const f = res.json();
+  assert.equal(f.type, "return");
+  assert.deepEqual(f.steps.map((x: any) => x.kind), ["prepare", "ua_sign", "wait_withdraw"]);
+  assert.deepEqual([f.steps[0].result.bridgeFee, f.steps[0].result.assetId], ["100000", USTRY_ID]); // known before the user signs
+  const body = await w.prepares().at(-1)!.clone().json();
+  assert.deepEqual([body.amount, body.recipientAddress, body.token], [CCOLL, w.G, USTRY_T.slice("nep245:".length)]);
+});
+
+test("a loan can use collateral already in the lending account: no second deposit, and never more than is there", async () => {
+  const w = await world();
+  const borrow = () => w.post("/v1/lending/borrow", { address: w.G, marketId: CMARKET, collateralAmount: CCOLL, borrowAmount: "500000000", fromAccount: true });
+  w.s.idle = [idle(USTRY_T, String(BigInt(CCOLL) - 1n))];
+  assert.equal((await borrow()).json().error.code, "insufficient_balance");
+  w.s.idle = [idle(USTRY_T, CCOLL)];
+  const f = (await borrow()).json();
+  assert.deepEqual(f.steps.map((x: any) => x.kind), ["prepare", "ua_sign", "prepare", "wait_withdraw"]);
+  assert.equal((await w.prepares()[0]!.clone().json()).collateralAmount, CCOLL);
+});
+
+test("idle funds: an unreadable balance is an error, never an empty account", async () => {
+  const w = await world();
+  w.s.idle = [idle(USTRY_T, null)];
+  const res = await w.post("/v1/lending/return", { address: w.G, assetId: USTRY_ID });
+  assert.deepEqual([res.statusCode, res.json().error.code], [502, "provider_unavailable"]);
+});
+
+test("only its owner can start, sign or cancel loan actions for a wallet we created", async () => {
+  const privy = { authenticate: async (h?: string) => {
+    if (!h) throw new AppError(401, "unauthorized", "no token");
+    return h.replace("Bearer ", "");
+  } } as unknown as PrivyClient;
+  const w = await world({ privy });
+  await w.db.insert(users).values({ privyUserId: "did:privy:owner", walletId: "w1", address: w.G });
+  const as = (user: string | undefined, url: string, payload: object) =>
+    w.app.inject({ method: "POST", url, payload, ...(user ? { headers: { authorization: `Bearer did:privy:${user}` } } : {}) });
+  const input = { address: w.G, marketId: MARKET, amount: COLLATERAL };
+  assert.equal((await as(undefined, "/v1/lending/withdraw", input)).statusCode, 401);
+  assert.equal((await as("other", "/v1/lending/withdraw", input)).json().error.code, "not_your_wallet");
+  assert.equal((await as("other", "/v1/lending/return", { address: w.G, assetId: USTRY_ID })).statusCode, 403);
+  const started = await as("owner", "/v1/lending/withdraw", input);
+  assert.equal(started.statusCode, 200, started.body);
+  const v = started.json();
+  const signature = w.sep53(current(v).signing.message);
+  assert.equal((await as("other", `/v1/flows/${v.id}/cancel`, {})).statusCode, 403);
+  assert.equal((await as("other", `/v1/flows/${v.id}/sign`, { signature })).statusCode, 403);
+  assert.equal((await as("owner", `/v1/flows/${v.id}/sign`, { signature })).statusCode, 200);
 });

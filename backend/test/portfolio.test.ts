@@ -289,3 +289,16 @@ test("positionsError.code passes through only AppError codes; any other error is
   const c = (await (await app(fakeStellar(), { positions: typed })).inject({ url: `/v1/portfolio/${ADDR}` })).json();
   assert.equal(c.positionsError.code, "provider_rejected");
 });
+
+test("money left in the lending account is listed with its value, and null (never empty) when it cannot be read", async () => {
+  const get = async (idle?: () => Promise<any>) => {
+    const a = await testApp({ config: mainnet, now: () => NOW, db: await testDb(), logger: false,
+      clients: { stellar: fakeStellar(), prices: prices({ [JAAA]: { usd: "2" } }), positions: { positions: async () => [], ...(idle ? { idle } : {}) } } });
+    return (await a.inject({ url: `/v1/portfolio/${ADDR}` })).json();
+  };
+  const b = await get(async () => [{ assetId: JAAA, amount: "3000000000000000000", decimals: 18, templarAssetId: "x" }]);
+  assert.deepEqual(b.idleFunds, [{ assetId: JAAA, amount: "3000000000000000000", decimals: 18, value: "60000000" }]);
+  assert.equal((await get(async () => { throw new Error("down"); })).idleFunds, null);
+  assert.equal((await get()).idleFunds, null);
+  assert.deepEqual((await get(async () => [])).idleFunds, []);
+});

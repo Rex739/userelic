@@ -175,6 +175,9 @@ test("every route is explained in src/docs.ts, and no entry is left over from a 
   const quote = doc.paths["/v1/swap/quote"].post;
   assert.deepEqual([quote.tags, quote.summary, quote.security], [["Trading"], "1. Get a price", undefined]);
   assert.equal(quote.requestBody.content["application/json"].schema.example.side, "buy");
+  // Every request that takes a market says where its id comes from.
+  for (const type of ["deposit", "borrow", "repay", "withdraw"])
+    assert.match(doc.paths[`/v1/lending/${type}`].post.requestBody.content["application/json"].schema.properties.marketId.description, /GET \/v1\/lending\/markets/);
   // Exactly the routes that read the login token have a padlock.
   for (const [path, item] of Object.entries<any>(doc.paths))
     for (const op of Object.values<any>(item)) assert.equal(!!op.security, path.startsWith("/v1/me"), path);

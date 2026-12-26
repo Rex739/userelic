@@ -61,6 +61,7 @@ export const byTemplar = (id: string) => ASSET_TABLE.find((r) => r.templarId ===
 const byRegistry = (id: string) => ASSET_TABLE.find((r) => r.registryId === id);
 
 const PRICE_MAX_AGE_SEC = 300;
+const BRIDGE_TOKENS_TTL_MS = 5 * 60_000;
 const MAX_MARKET_PAGES = 10;
 /** Relayer wait (Go duration, relayer.yaml pattern ^[0-9]+(ms|s)$) and a client timeout comfortably above it. */
 export const SUBMIT_WAIT = "15s";
@@ -85,6 +86,11 @@ export interface TemplarMarket {
   availableLiquidity?: string | null;
   borrowLiquidity?: { available?: string; maxBorrowLimit?: string | null } | null;
 }
+
+/** How the bridge moves one Stellar asset. Amounts are in the asset's base units. */
+export interface BridgeToken { withdrawFee: string; minDeposit: string; minWithdraw: string }
+/** Money in a user's lending account that is not in any market: what an unfinished or failed action left behind. */
+export interface IdleFunds { assetId: string; templarAssetId: string; amount: string; decimals: number }
 
 export interface MarketView {
   provider: "templar";
@@ -180,10 +186,10 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
     this.fetch = fetchFn;
   }
 
-  private call(method: "GET" | "POST", path: string, o: {
+  private async call(method: "GET" | "POST", path: string, o: {
     query?: Record<string, string | string[]>; body?: unknown; headers?: Record<string, string>; onStatus?: (s: number) => void; timeoutMs?: number;
     raw?: boolean;
-    public?: boolean; // readable without an API key
+    public?: boolean; // answers without an API key (all GETs except /relay)
   } = {}): Promise<unknown> {
     const key = this.config.templarApiKey;
     if (!key && !o.public) throw new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: PROVIDER });
@@ -201,7 +207,9 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
       ...(o.raw ? { parse: parseJsonRaw } : {}),
     });
   }
-  private get(path: string, query?: Record<string, string | string[]>) { return this.call("GET", path, query ? { query } : {}); }
+  private get(path: string, query?: Record<string, string | string[]>) { return this.call("GET", path, { public: true, ...(query ? { query } : {}) }); }
+  /** Relayer reads need a key with the `relay:read` scope. */
+  private getRelay(path: string, query?: Record<string, string | string[]>) { return this.call("GET", path, query ? { query } : {}); }
   /** Prepare responses carry NEAR call args that get signed: parsed with parseJsonRaw so big numbers replay exactly. */
   private postPrepared(path: string, body: unknown) { return this.call("POST", path, { body, raw: true }); }
 
@@ -244,7 +252,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
     const rows = assetIds.map(byRegistry).filter((r): r is AssetRow => r !== undefined);
     const out = new Map<string, PriceQuote>();
     if (!rows.length) return out;
-    const r = asObj(await this.call("GET", "/prices", { query: { assetIds: rows.map((x) => x.templarId) }, public: true }), "prices");
+    const r = asObj(await this.get("/prices", { assetIds: rows.map((x) => x.templarId) }), "prices");
     if (!Array.isArray(r.data)) throw unexpected("data");
     for (const p of r.data) {
       const row = typeof p?.assetId === "string" ? byTemplar(p.assetId) : undefined;
@@ -284,6 +292,48 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
 
   // ---- bridge ----
 
+  private bridgeCache?: { at: number; value: Promise<Map<string, BridgeToken>> };
+  /**
+   * The Stellar assets the bridge lists, by registry id. An asset missing here must never be sent to the bridge's
+   * deposit address: nothing would credit it. Kept for a few minutes; a failed read is not kept.
+   */
+  bridgeTokens(): Promise<Map<string, BridgeToken>> {
+    if (this.bridgeCache && Date.now() - this.bridgeCache.at < BRIDGE_TOKENS_TTL_MS) return this.bridgeCache.value;
+    const value = this.readBridgeTokens();
+    const entry = { at: Date.now(), value };
+    this.bridgeCache = entry;
+    value.catch(() => { if (this.bridgeCache === entry) this.bridgeCache = undefined; });
+    return value;
+  }
+  private async readBridgeTokens(): Promise<Map<string, BridgeToken>> {
+    const r = asObj(await this.get("/bridge/tokens"), "bridge tokens");
+    if (!Array.isArray(r.tokens)) throw unexpected("tokens");
+    const out = new Map<string, BridgeToken>();
+    for (const t of r.tokens) {
+      const m = /^stellar:mainnet:([A-Za-z0-9]{1,12}):(G[A-Z2-7]{55})$/.exec(String(t?.defuseAssetId));
+      if (!m) continue;
+      out.set(`stellar:${sacAddress(m[1]!, m[2]!, "mainnet")}`, {
+        withdrawFee: rawAmount(t.withdrawalFee, "withdrawalFee"), minDeposit: rawAmount(t.minDepositAmount, "minDepositAmount"),
+        minWithdraw: rawAmount(t.minWithdrawalAmount, "minWithdrawalAmount"),
+      });
+    }
+    return out;
+  }
+
+  /** Our assets sitting loose in a lending account. Fails rather than hide a balance that could not be read. */
+  async idleFunds(accountId: string): Promise<IdleFunds[]> {
+    const r = asObj(await this.get(`/accounts/${encodeURIComponent(accountId)}/balances`,
+      { assets: ASSET_TABLE.map((a) => a.templarId), includeNative: "false" }), "balances");
+    if (!Array.isArray(r.data)) throw unexpected("data");
+    return r.data.flatMap((b: any): IdleFunds[] => {
+      const row = typeof b?.assetId === "string" ? byTemplar(b.assetId) : undefined;
+      if (!row || b.custody !== "intents") return [];
+      if (b.unavailable) throw unexpected("balance");
+      const amount = rawAmount(b.balance, "balance");
+      return BigInt(amount) > 0n ? [{ assetId: row.registryId, templarAssetId: row.templarId, amount, decimals: row.decimals }] : [];
+    });
+  }
+
   async depositAddress(accountId: string): Promise<{ address: string; memo: string }> {
     const r = asObj(await this.get("/bridge/deposit/address", { accountId, chain: "stellar:mainnet", depositMode: "MEMO" }), "deposit");
     if (typeof r.address !== "string" || typeof r.memo !== "string") throw unexpected("address/memo");
@@ -314,7 +364,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
 
   // ---- relayer / universal account ----
 
-  uaConfig(): Promise<unknown> { return this.get("/relay/universal-account/config"); }
+  uaConfig(): Promise<unknown> { return this.getRelay("/relay/universal-account/config"); }
 
   /**
    * Derive the universal-account id for a Stellar key, then ask the relayer whether it exists on chain.
@@ -322,10 +372,10 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
    * has not been created.)
    */
   async uaDerive(stellarAddress: string): Promise<{ accountId: string; exists: boolean }> {
-    const d = asObj(await this.get("/relay/universal-account", { type: "Sep53", key: stellarAddress }), "universal-account");
+    const d = asObj(await this.getRelay("/relay/universal-account", { type: "Sep53", key: stellarAddress }), "universal-account");
     if (typeof d.account_id !== "string") throw unexpected("account_id");
     try {
-      await this.get(`/relay/accounts/${encodeURIComponent(d.account_id)}/universal-account`);
+      await this.getRelay(`/relay/accounts/${encodeURIComponent(d.account_id)}/universal-account`);
       return { accountId: d.account_id, exists: true };
     } catch (e) {
       if (e instanceof AppError && e.code === "provider_rejected" && (e.details as { status?: number } | undefined)?.status === 404)
@@ -335,7 +385,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
   }
 
   async executionParameters(accountId: string, keyId: string): Promise<unknown> {
-    return this.get(`/relay/accounts/${encodeURIComponent(accountId)}/universal-account/keys/${encodeURIComponent(keyId)}/execution-parameters`);
+    return this.getRelay(`/relay/accounts/${encodeURIComponent(accountId)}/universal-account/keys/${encodeURIComponent(keyId)}/execution-parameters`);
   }
 
   /**
@@ -370,7 +420,7 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
   }
 
   async submission(id: string): Promise<SubmitResult> {
-    return mapSubmission(await this.get(`/relay/submissions/${encodeURIComponent(id)}`), false);
+    return mapSubmission(await this.getRelay(`/relay/submissions/${encodeURIComponent(id)}`), false);
   }
 }
 
@@ -402,6 +452,11 @@ export class TemplarPositionsSource implements PositionsSource {
         provider: PROVIDER, ...(e instanceof AppError ? { upstream: { code: e.code, ...(e.details ?? {}) } } : {}),
       }, e);
     }
+  }
+
+  async idle(stellarAddress: string): Promise<IdleFunds[]> {
+    const ua = await this.client.uaDerive(stellarAddress);
+    return ua.exists ? this.client.idleFunds(ua.accountId) : [];
   }
 
   private async load(stellarAddress: string): Promise<LendingPositionView[]> {

@@ -1,0 +1,7 @@
+{
+  "tokens": [
+    { "chain": "eth:10", "defuseAssetId": "eth:10:native", "minDepositAmount": "1", "minWithdrawalAmount": "1", "withdrawalFee": "5" },
+    { "chain": "stellar:mainnet", "chainName": "Stellar", "decimals": 7, "defuseAssetId": "stellar:mainnet:native", "minDepositAmount": "100000", "minWithdrawalAmount": "1", "name": "XLM", "nearTokenId": "v2_1.omni.hot.tg", "symbol": "XLM", "withdrawalFee": "0" },
+    { "chain": "stellar:mainnet", "chainName": "Stellar", "decimals": 7, "defuseAssetId": "stellar:mainnet:USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", "minDepositAmount": "100000", "minWithdrawalAmount": "1", "name": "USDC", "nearTokenId": "v2_1.omni.hot.tg", "symbol": "USDC", "withdrawalFee": "0" }
+  ]
+}

@@ -41,7 +41,11 @@ export interface NetWorthView {
 }
 export interface PositionsSource {
   positions(stellarAddress: string): Promise<LendingPositionView[]>;
+  /** Money in the lending account that is in no market. */
+  idle?(stellarAddress: string): Promise<{ assetId: string; amount: string; decimals: number }[]>;
 }
+/** `value` is null without a fresh price. */
+export interface IdleFundsView { assetId: string; amount: string; decimals: number; value: string | null }
 export type { FlowView };
 
 export interface HoldingView {
@@ -67,6 +71,8 @@ export interface PortfolioView {
   positionsStatus: PositionsStatus;
   positionsError?: { code: string; message: string };
   openFlows: FlowView[];
+  /** Left in the lending account by an unfinished or failed action. Null when it could not be read. Not in netWorth. */
+  idleFunds: IdleFundsView[] | null;
   valuation: Valuation;
   netWorth: NetWorthView;
 }
@@ -157,12 +163,26 @@ export class PortfolioService {
       (e) => this.d.log?.("price source failed", e));
     const valuation = await valuer.value(holdings.flatMap((h) => (h.amount === null ? [] : [{ assetId: h.assetId, amount: BigInt(h.amount), decimals: h.decimals }])));
     valuation.excludedFromTotal.push(...unavailable);
-    const { lendingPositions, ...positions } = await this.positions(address);
+    const [{ lendingPositions, ...positions }, idleFunds] = await Promise.all([this.positions(address), this.idle(address, valuer)]);
     const valued = lendingPositions && await valuePositions(valuer, lendingPositions);
     return {
       address, network: this.d.config.network, holdings, lendingPositions: valued, ...positions,
-      openFlows: await openFlowViews(db, address, this.d.now()), valuation, netWorth: netWorth(valuation, valued),
+      openFlows: await openFlowViews(db, address, this.d.now()), idleFunds, valuation, netWorth: netWorth(valuation, valued),
     };
+  }
+
+  private async idle(address: string, valuer: ValuationService): Promise<IdleFundsView[] | null> {
+    if (this.d.config.network !== "mainnet") return [];
+    if (!this.d.positions?.idle) return null;
+    try {
+      const funds = await this.d.positions.idle(address);
+      if (!funds.length) return [];
+      const { items } = await valuer.value(funds.map((f) => ({ assetId: f.assetId, amount: BigInt(f.amount), decimals: f.decimals })));
+      return funds.map(({ assetId, amount, decimals }, i) => ({ assetId, amount, decimals, value: items[i]!.valuationStatus === "ok" ? items[i]!.value : null }));
+    } catch (err) {
+      this.d.log?.("lending account balances failed", err);
+      return null;
+    }
   }
 
   private async positions(address: string): Promise<{ lendingPositions: LendingPositionView[] | null } & Pick<PortfolioView, "positionsStatus" | "positionsError">> {

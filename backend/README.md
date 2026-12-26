@@ -29,7 +29,7 @@ Interactive documentation (Swagger UI) is at `/docs`, live at https://api.userel
 | `USDC_TESTNET_CONTRACT` | when `NETWORK=testnet` | Circle testnet USDC SAC contract id (`C...`) |
 | `SOROBAN_RPC_URL`, `HORIZON_URL` | no | default to the public endpoints for the network |
 | `SOROSWAP_API_KEY`, `SOROSWAP_BASE_URL` | no | Soroswap quotes/builds; default base `https://api.soroswap.finance` |
-| `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). On mainnet without a key, lending routes return 503 `provider_not_configured`; prices still work, because Templar serves them without a key. Default base `https://api.templarfi.org/v1` |
+| `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). The key needs the `relay:submit` and `relay:read` scopes. On mainnet without a key, markets and prices still work, because Templar serves them without one; every route that opens an account or moves money returns 503 `provider_not_configured`. Default base `https://api.templarfi.org/v1` |
 | `NEAR_RPC_URL` | no | NEAR RPC, used only for a recent block hash when creating a universal account. Default `https://rpc.mainnet.near.org` |
 | `PRIVY_APP_ID`, `PRIVY_APP_SECRET` | no (both or neither) | Privy login and wallet creation; use the same app id as the frontend. Without them `/v1/me` routes return 503 `provider_not_configured`. The secret is server-only |
 | `FUNDER_SECRET_KEY` | no | Secret key (`S...`) of the platform account that opens new users' accounts; see [Account funding](#account-funding). Use a dedicated account |
@@ -131,12 +131,14 @@ the endpoint cannot be used to amplify load on providers. `reachable` is `null` 
 | `POST /v1/swap/quote` | buy or sell quote |
 | `POST /v1/swap/build` | unsigned XDR(s) for a quote |
 | `POST /v1/swap/submit` | submit a signed XDR, wait for confirmation |
-| `GET /v1/lending/markets` | Templar and Blend markets |
+| `GET /v1/lending/markets` | Templar and Blend markets; `borrowingOpen` is false without a Templar key and in view-only mode |
 | `POST /v1/lending/account` | derive or create the user's Templar universal account |
 | `POST /v1/lending/deposit`, `/borrow`, `/repay`, `/withdraw` | start a lending flow; returns the first thing to sign |
 | `POST /v1/flows/:id/sign` | post the signature for the flow's current step |
 | `GET /v1/flows/:id` | steps, statuses, hashes (never regenerates an expired message) |
 | `POST /v1/flows/:id/refresh` | rebuild an expired message or transaction to sign |
+| `POST /v1/flows/:id/cancel` | stop a flow that is waiting for a signature |
+| `POST /v1/lending/return` | send money left in the lending account back to Stellar; see [Recovery](#recovery) |
 | `POST /v1/liquidity/compare` | ranked exit and borrow routes for a holding |
 
 Example:
@@ -263,6 +265,17 @@ Lending actions are flows (`account`, `deposit`, `borrow`, `repay`, `withdraw`):
 network. `GET /v1/flows/:id` never regenerates an expired message (it is returned with `expired: true`); call
 `POST /v1/flows/:id/refresh` to rebuild it.
 
+Loan actions and flow changes for a wallet created by our sign-up need its owner's login (`Authorization: Bearer`), so
+nobody can start an action that the app would then offer to the owner. Outside wallets are identified by address only.
+
+### Recovery
+
+A failed or cancelled flow can leave money in the user's lending account, for example when collateral arrived but the loan
+was refused. The portfolio lists it as `idleFunds` (`null` when it could not be read), read from the account itself, so it
+does not matter what went wrong. It can be sent back with `POST /v1/lending/return` `{ address, assetId }`, or used by
+`deposit`, `borrow` and `repay` with `fromAccount: true`, which skips the bridge. Both are 409 `flow_in_progress` while
+another action is open. A full repayment also leaves its small surplus there.
+
 ## How a route becomes `live`
 
 Every asset route starts `unverified`. A route becomes `live` only when `evidence/routes.json` holds a record for it
@@ -302,14 +315,17 @@ quotes; the server stores each one in the `quotes` table.
 
 1. New collateral. The Templar asset table maps deJAAA, deJTRSY, USTRY, CETES and USDC (ids from Templar's public
    `Templar-Protocol/contracts` repo, `docs/src/risk-parameters.md`, cited in `src/providers/templar.ts`).
-   - **USTRY and CETES** (classic assets) can take new collateral: the deposit flow pays the bridge with a memo.
+   - **USTRY and CETES** (classic assets) cannot take new collateral either: on 2026-12-26 Templar's deposit bridge listed
+     only XLM and USDC on Stellar, and its account holds no trustline for them. Deposits of an unlisted asset are refused
+     with 400 `deposit_unsupported`, and markets show it as `collateralBridge: null`. They work without a code change if
+     the bridge lists them; otherwise they need the HOT bridge, which mints these markets' collateral tokens.
    - **deJAAA and deJTRSY** (Soroban tokens) cannot: deposits are refused with 400 `deposit_unsupported`, because a
      Soroban transaction cannot carry the memo the bridge needs to attribute the deposit. Their markets still work for
      borrow/repay/withdraw against collateral already in the user's Templar account (deposited by other means).
      Pending a memo-equivalent from Templar/HOT.
    - Any other Templar market (e.g. XLM, BTC collateral) has unmapped collateral (`collateralAssetId: null`) and
      cannot be used through this API.
-   - The bridge deposit path for USTRY/CETES is unverified live (no round trip has been run).
+   - No bridge deposit or withdrawal has been run live.
 2. Checked against live mainnet on 2026-12-18 (reads only): registry contracts, Templar `/markets` and `/prices`, Blend
    discovery. Still unverified live: Soroswap quotes and swaps, and every Templar call that needs a key (accounts,
    positions, bridge, prepare, relayer).

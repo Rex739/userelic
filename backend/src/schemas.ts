@@ -62,7 +62,7 @@ export const PortfolioResponse = open({
   address: Type.String(), network: Type.String(), holdings: Type.Array(open({})),
   lendingPositions: Type.Union([Type.Array(open({})), Type.Null()]),
   positionsStatus: Type.String(), positionsError: Type.Optional(open({ code: Type.String(), message: Type.String() })),
-  openFlows: Type.Array(open({})), valuation: open({}),
+  openFlows: Type.Array(open({})), idleFunds: Type.Union([Type.Array(open({})), Type.Null()]), valuation: open({}),
   netWorth: open({
     walletUsd: Type.String(), collateralUsd: nullable(Type.String()), debtUsd: nullable(Type.String()),
     netUsd: nullable(Type.String()), complete: Type.Boolean(), valueDecimals: Type.Integer(),
@@ -78,7 +78,7 @@ export const CompareResponse = open({
   routes: Type.Array(open({ kind: Type.String(), provider: Type.String(), available: Type.Boolean(), usdcOut: Type.String(), costUsdc: Type.String() })),
 });
 
-export const MarketsResponse = open({ markets: Type.Array(open({})) });
+export const MarketsResponse = open({ markets: Type.Array(open({})), borrowingOpen: Type.Boolean() });
 export const AccountResponse = open({ accountId: Type.String(), exists: Type.Boolean() });
 export const FlowResponse = open({
   id: Type.String(), type: Type.String(), status: Type.String(), currentStep: Type.Integer(), steps: Type.Array(open({})),

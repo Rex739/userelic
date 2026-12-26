@@ -12,7 +12,7 @@
  */
 import { CREATE_DESCRIPTION } from "../templar/account.ts";
 
-export type FlowType = "deposit" | "borrow" | "repay" | "withdraw" | "account";
+export type FlowType = "deposit" | "borrow" | "repay" | "withdraw" | "return" | "account";
 export type StepKind = "stellar_tx" | "ua_sign" | "prepare" | "wait_deposit" | "wait_withdraw";
 export type PrepareStepKind = "borrow" | "repay" | "collateral_deposit" | "collateral_withdraw" | "bridge_withdraw";
 
@@ -27,6 +27,9 @@ export interface FlowParams {
   amount?: string;
   collateralAmount?: string;
   borrowAmount?: string;
+  /** Use money already in the lending account instead of bridging it in from Stellar. */
+  fromAccount?: boolean;
+  returnAsset?: string; // Templar asset id a `return` flow sends back
 }
 
 export type StepInput =
@@ -71,13 +74,13 @@ export function planFlow(type: FlowType, p: FlowParams, accountExists: boolean):
     case "deposit":
       return [
         ...head,
-        ...bridgeIn(need(p.collateralRegistryId, "collateralRegistryId"), need(p.collateralAsset, "collateralAsset"), need(p.amount, "amount"), "collateral"),
+        ...(p.fromAccount ? [] : bridgeIn(need(p.collateralRegistryId, "collateralRegistryId"), need(p.collateralAsset, "collateralAsset"), need(p.amount, "amount"), "collateral")),
         prepare("collateral_deposit", need(p.amount, "amount"), "Prepare the collateral deposit"),
       ];
     case "borrow":
       return [
         ...head,
-        ...(p.collateralAmount
+        ...(p.collateralAmount && !p.fromAccount
           ? bridgeIn(need(p.collateralRegistryId, "collateralRegistryId"), need(p.collateralAsset, "collateralAsset"), p.collateralAmount, "collateral")
           : []),
         prepare("borrow", need(p.borrowAmount, "borrowAmount"), "Prepare the borrow",
@@ -87,7 +90,7 @@ export function planFlow(type: FlowType, p: FlowParams, accountExists: boolean):
     case "repay":
       return [
         ...head,
-        ...bridgeIn(need(p.borrowRegistryId, "borrowRegistryId"), need(p.borrowAsset, "borrowAsset"), need(p.amount, "amount"), "USDC"),
+        ...(p.fromAccount ? [] : bridgeIn(need(p.borrowRegistryId, "borrowRegistryId"), need(p.borrowAsset, "borrowAsset"), need(p.amount, "amount"), "USDC")),
         prepare("repay", need(p.amount, "amount"), "Prepare the repayment"),
       ];
     case "withdraw":
@@ -96,5 +99,7 @@ export function planFlow(type: FlowType, p: FlowParams, accountExists: boolean):
         prepare("collateral_withdraw", need(p.amount, "amount"), "Prepare the collateral withdrawal"),
         ...bridgeOut(need(p.collateralAsset, "collateralAsset"), need(p.amount, "amount"), "the collateral"),
       ];
+    case "return":
+      return [...head, ...bridgeOut(need(p.returnAsset, "returnAsset"), need(p.amount, "amount"), "your money")];
   }
 }

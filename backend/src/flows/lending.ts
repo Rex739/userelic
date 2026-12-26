@@ -7,13 +7,13 @@ import type { TemplarClient } from "../providers/templar.ts";
 import { VALUE_DECIMALS, ValuationService } from "../valuation/service.ts";
 import type { PriceSource } from "../valuation/service.ts";
 import { registry } from "../registry/service.ts";
-import { assertMemoDepositable } from "./engine.ts";
+import { assertMemoDepositable, assertNoActiveFlow } from "./engine.ts";
 import type { FlowEngine, FlowView } from "./engine.ts";
 import type { FlowParams } from "./plans.ts";
 
 export type LendingFlowType = "deposit" | "borrow" | "repay" | "withdraw";
-export interface LendingBody { address: string; marketId: string; amount?: string; collateralAmount?: string; borrowAmount?: string }
-export interface LendingInput { address: string; marketId: string; amount?: bigint; collateralAmount?: bigint; borrowAmount?: bigint }
+export interface LendingBody { address: string; marketId: string; amount?: string; collateralAmount?: string; borrowAmount?: string; fromAccount?: boolean }
+export interface LendingInput { address: string; marketId: string; amount?: bigint; collateralAmount?: bigint; borrowAmount?: bigint; fromAccount?: boolean }
 
 /** Borrowing is refused above this loan-to-value against the collateral's NAV (basis points). */
 export const MAX_LTV_BPS = 5_000n;
@@ -23,7 +23,7 @@ const INT64_MAX = 2n ** 63n - 1n;
 export function parseLendingBody(type: LendingFlowType, b: LendingBody): LendingInput {
   if (typeof b.address !== "string" || !isStellarAccount(b.address))
     throw badRequest("invalid_address", "expected a Stellar G... account address");
-  const out: LendingInput = { address: b.address, marketId: b.marketId };
+  const out: LendingInput = { address: b.address, marketId: b.marketId, ...(b.fromAccount ? { fromAccount: true } : {}) };
   if (type === "borrow") {
     out.borrowAmount = parseAmount(b.borrowAmount as string);
     if (b.collateralAmount !== undefined) out.collateralAmount = parseAmount(b.collateralAmount);
@@ -55,12 +55,15 @@ export class LendingFlows {
     // Fail before anything is created if a bridge deposit of this asset could not be attributed (see engine).
     const deposits = type === "deposit" || (type === "borrow" && input.collateralAmount !== undefined) ? col.registryId
       : type === "repay" ? debt.registryId : undefined;
-    if (deposits) {
-      assertMemoDepositable(await registry.get(db, deposits));
-      const sent = type === "borrow" ? input.collateralAmount! : input.amount!;
-      if (sent > INT64_MAX) throw badRequest("invalid_amount", "amount exceeds what a Stellar payment can carry");
-    }
+    const sent = type === "borrow" ? input.collateralAmount : input.amount;
+    if (deposits && !input.fromAccount) await this.checkBridge(db, deposits, sent!);
     const ua = await this.templar.uaDerive(input.address);
+    if (deposits && input.fromAccount) {
+      await assertNoActiveFlow(db, input.address);
+      const idle = ua.exists ? (await this.templar.idleFunds(ua.accountId)).find((f) => f.assetId === deposits) : undefined;
+      if (BigInt(idle?.amount ?? "0") < sent!)
+        throw badRequest("insufficient_balance", "the lending account does not hold that much", { assetId: deposits, available: idle?.amount ?? "0" });
+    }
 
     if (type === "borrow") {
       const min = toMarketView(m).minBorrow;
@@ -75,8 +78,30 @@ export class LendingFlows {
       ...(input.amount !== undefined ? { amount: input.amount.toString() } : {}),
       ...(input.collateralAmount !== undefined ? { collateralAmount: input.collateralAmount.toString() } : {}),
       ...(input.borrowAmount !== undefined ? { borrowAmount: input.borrowAmount.toString() } : {}),
+      ...(input.fromAccount ? { fromAccount: true } : {}),
     };
     return this.engine.start(db, type, input.address, { ...params, accountExists: ua.exists });
+  }
+
+  /** Send all of one asset that is loose in the lending account back to the user's Stellar address. */
+  async returnFunds(db: Db, address: string, assetId: string): Promise<FlowView> {
+    if (!isStellarAccount(address)) throw badRequest("invalid_address", "expected a Stellar G... account address");
+    await assertNoActiveFlow(db, address);
+    const ua = await this.templar.uaDerive(address);
+    const idle = ua.exists ? (await this.templar.idleFunds(ua.accountId)).find((f) => f.assetId === assetId) : undefined;
+    if (!idle) throw badRequest("nothing_to_return", "the lending account holds none of this asset", { assetId });
+    return this.engine.start(db, "return", address, { accountId: ua.accountId, returnAsset: idle.templarAssetId, amount: idle.amount, accountExists: true });
+  }
+
+  /** Only what the bridge lists, and at least its minimum, may be sent to it: anything else would not be credited. */
+  private async checkBridge(db: Db, assetId: string, amount: bigint): Promise<void> {
+    const asset = await registry.get(db, assetId);
+    assertMemoDepositable(asset);
+    if (amount > INT64_MAX) throw badRequest("invalid_amount", "amount exceeds what a Stellar payment can carry");
+    const token = (await this.templar.bridgeTokens()).get(assetId);
+    if (!token) throw badRequest("deposit_unsupported", `the bridge does not accept ${asset.code} from Stellar`, { assetId });
+    if (amount < BigInt(token.minDeposit))
+      throw badRequest("below_bridge_minimum", "the amount is below the bridge's minimum", { minimum: token.minDeposit, decimals: asset.decimals });
   }
 
   /**

@@ -11,7 +11,7 @@
  * returns its recorded result, and StellarClient.submitSigned is idempotent by envelope hash — never a new key.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import {
   Account, Asset, Keypair, Memo, Operation, StrKey, TransactionBuilder,
 } from "@stellar/stellar-sdk";
@@ -22,7 +22,7 @@ import { fromUnits, parseJsonRaw } from "../amounts.ts";
 import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { isStellarAccount } from "../http.ts";
 import type { FetchLike } from "../http.ts";
-import { normTemplarId } from "../providers/templar.ts";
+import { byTemplar, normTemplarId } from "../providers/templar.ts";
 import type { TemplarClient } from "../providers/templar.ts";
 import { registry } from "../registry/service.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
@@ -170,6 +170,19 @@ export async function openFlowViews(db: Db, address: string, now?: Date, limit =
   const rows = await db.select().from(flows).where(and(eq(flows.address, address), eq(flows.status, "active")))
     .orderBy(desc(flows.createdAt)).limit(limit);
   return loadViews(db, rows, now);
+}
+
+export async function flowAddress(db: Db, flowId: string): Promise<string> {
+  const [flow] = UUID.test(flowId) ? await db.select({ address: flows.address }).from(flows).where(eq(flows.id, flowId)) : [];
+  if (!flow) throw flowNotFound(flowId);
+  return flow.address;
+}
+
+/** Refuses while another action may be about to use the money in the lending account. */
+export async function assertNoActiveFlow(db: Db, address: string): Promise<void> {
+  const [open] = await db.select({ id: flows.id }).from(flows)
+    .where(and(eq(flows.address, address), eq(flows.status, "active"), ne(flows.type, "account"))).limit(1);
+  if (open) throw conflict("flow_in_progress", "finish or cancel the current loan action first", { flowId: open.id });
 }
 
 /** Active flows whose current step is due for backend work (the worker's queue). */
@@ -321,6 +334,21 @@ export class FlowEngine {
       await this.updateStep(tx, step, { status: "submitted", input: next, nextCheckAt: now });
     });
     return this.advance(db, flowId);
+  }
+
+  /**
+   * Stop a flow that is waiting for its user. Nothing is in flight then, so what already happened stays as it is and
+   * any money left in the lending account can be returned or used. Any other state is 409.
+   */
+  async cancel(db: Db, flowId: string): Promise<FlowView> {
+    await this.locked(db, flowId, async (tx, flow) => {
+      const step = flow.status === "active" ? await this.stepAt(tx, flow.id, flow.currentStep) : undefined;
+      if (step?.status !== "awaiting_signature")
+        throw conflict("cannot_cancel", "only a step that waits for a signature can be cancelled", { flowStatus: flow.status, stepStatus: step?.status ?? null });
+      await this.updateStep(tx, step, { status: "failed", signing: null, nextCheckAt: null, error: { code: "cancelled", message: "cancelled by the user" } });
+      await this.setFlow(tx, flow, { status: "failed" });
+    });
+    return this.view(db, flowId);
   }
 
   // ---- locking and persistence ----
@@ -579,6 +607,7 @@ export class FlowEngine {
       })) as Obj;
       if (!raw || typeof raw !== "object") throw unexpected("templar", "withdraw");
       for (const k of ["bridgeFee", "serviceFee", "amountAfterFees"]) if (typeof raw[k] === "string") summary[k] = raw[k];
+      summary.assetId = byTemplar(String(input.templarAssetId))?.registryId; // what the fees are in
     } else {
       const body: Obj = {
         marketContract: p.marketId, accountId: p.accountId,

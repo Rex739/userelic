@@ -106,10 +106,10 @@ test("verifyRegistry only warns when a contract cannot be read", async () => {
 });
 
 // ---- prices without a key ----
-test("on mainnet without a Templar key prices are read without credentials; everything else stays off", async () => {
+test("on mainnet without a Templar key prices are read without credentials; loans and positions stay off", async () => {
   const f = fakeFetch({ "GET https://api.templarfi.org/v1/prices": () => ({ data: [] }) });
   const c = createClients(mainnet, f, await testDb());
-  assert.equal(c.templar, undefined);
+  assert.ok(c.templar); // public market data; its other calls refuse without a key (templar.test.ts)
   assert.equal(c.borrow, undefined);
   assert.equal(c.positions, undefined);
   await c.prices!.prices([JAAA]);
