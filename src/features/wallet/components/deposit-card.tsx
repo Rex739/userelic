@@ -6,11 +6,9 @@ import { Card, CardTitle } from "@/components/ui/card";
 import { formatUnits } from "@/lib/money";
 import type { Me, WalletSetup } from "@/services/api/wallet";
 import { useWalletSetup } from "../hooks/use-wallet-setup";
+import { FIRST_DEPOSIT_XLM } from "../lib/first-deposit";
 import { DepositAddress } from "./deposit-address";
 import { SetupPanel } from "./setup-panel";
-
-/** The backend's smallest first deposit (KEEP_XLM), needed here before the wallet exists on the network. */
-const FIRST_DEPOSIT_XLM = 5;
 
 function FirstDeposit({ address, missing }: { address: string; missing?: string }) {
   return (
