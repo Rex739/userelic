@@ -21,12 +21,12 @@ export function TradeScreen({ contractId, initialSide }: { contractId: string; i
 
   return (
     <PageContent title="Explore" heading={asset?.code ?? "Asset"} description={asset && `${asset.exposure} · issued by ${asset.provider}`}>
-      <QueryState query={assets}>{() => !asset || !cash || asset.id === cash.id || asset.routes.buy.state === "disabled" ? (
+      <QueryState query={assets} loading="Loading asset…" variant="form">{() => !asset || !cash || asset.id === cash.id || asset.routes.buy.state === "disabled" ? (
         <Notice>This asset cannot be traded here. <Link className="view-link" href="/explore">See all assets</Link></Notice>
       ) : (
         <div className="overview-grid">
-          <QueryState query={wallet} loading="Loading your wallet…">{(me) => (
-            <QueryState query={portfolio} loading="Loading your balances…">{(summary) => <TradeForm key={asset.id} asset={asset} cash={cash} me={me} summary={summary} initialSide={initialSide} />}</QueryState>
+          <QueryState query={wallet} loading="Loading your wallet…" variant="form">{(me) => (
+            <QueryState query={portfolio} loading="Loading your balances…" variant="form">{(summary) => <TradeForm key={asset.id} asset={asset} cash={cash} me={me} summary={summary} initialSide={initialSide} />}</QueryState>
           )}</QueryState>
           <aside aria-labelledby="investment-risk-title" className="self-start rounded-xl border border-amber-200 bg-amber-50/70 p-5 text-sm text-amber-950">
             <div className="flex items-start gap-3">

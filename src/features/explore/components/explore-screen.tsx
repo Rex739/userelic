@@ -10,7 +10,7 @@ import { AssetList } from "./asset-list";
 export function ExploreScreen() {
   return (
     <PageContent title="Explore">
-      <QueryState query={useAssets()} loading="Loading assets…">{(assets) => {
+      <QueryState query={useAssets()} loading="Loading assets…" variant="table">{(assets) => {
         const investments = assets.filter(({ code }) => code !== CASH_CODE);
         if (!investments.length) return <Notice>These assets only exist on Stellar’s main network, so there is nothing to buy on the test network.</Notice>;
         return <AssetList assets={investments} />;

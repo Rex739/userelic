@@ -54,7 +54,7 @@ function Loans({ offers, assets, cash, open, address, marketId }: LoansProps) {
   const choose = (id: string) => { reset(); router.push(`/borrow/${encodeURIComponent(id)}`); };
 
   return (
-    <QueryState query={portfolio} loading="Loading your balances…">{(summary) => {
+    <QueryState query={portfolio} loading="Loading your balances…" variant={marketId ? "form" : "table"}>{(summary) => {
       const { loans, openFlows, idleFunds } = summary;
       const unfinished = flow ?? openFlows[0];
       const busy = run.isPending || cancel.isPending || unfinished?.status === "active";
@@ -122,8 +122,8 @@ export function BorrowScreen({ marketId }: { marketId?: string }) {
   const cash = assets.data?.find(({ code }) => code === CASH_CODE);
   return (
     <PageContent title="Borrow">
-      <QueryState query={markets} loading="Loading loan markets…">{({ markets: list, borrowingOpen }) => (
-        <QueryState query={wallet} loading="Loading your wallet…">{({ wallet: { address, status } }) => {
+      <QueryState query={markets} loading="Loading loan markets…" variant={marketId ? "form" : "table"}>{({ markets: list, borrowingOpen }) => (
+        <QueryState query={wallet} loading="Loading your wallet…" variant={marketId ? "form" : "table"}>{({ wallet: { address, status } }) => {
           const offers = cash ? toOffers(list, assets.data ?? [], cash) : [];
           if (!cash || !offers.length) return <Notice>There are no loan markets to show right now.</Notice>;
           return (

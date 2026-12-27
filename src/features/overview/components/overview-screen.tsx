@@ -23,7 +23,7 @@ export function OverviewScreen() {
   const activity = useActivity();
   return (
     <PageContent title="Overview">
-      <QueryState query={portfolio} loading="Loading your portfolio…">{(summary) => (
+      <QueryState query={portfolio} loading="Loading your portfolio…" variant="overview">{(summary) => (
         <>
           <div className="mb-6">
             <p className="portfolio-heading mt-0!">Portfolio value</p>
