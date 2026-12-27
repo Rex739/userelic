@@ -30,7 +30,7 @@ describe("summarizePortfolio", () => {
     stale.valuation.items[1]!.valuationStatus = "stale";
     expect(summarizePortfolio(stale, assets).complete).toBe(false);
     expect(summarizePortfolio(portfolio({ holdings: [holding("USDY", null)] }), assets)).toMatchObject({ complete: false, rows: [{ amount: null, value: null }] });
-    expect(summarizePortfolio(portfolio({ netWorth: { collateralUsd: null, debtUsd: null } }), assets)).toMatchObject({ borrowed: null, complete: false });
+    expect(summarizePortfolio(portfolio({ netWorth: { collateralUsd: null, debtUsd: null } }), assets)).toMatchObject({ borrowed: null, total: null, complete: false });
   });
   it("never counts investments without any price as worth nothing", () => {
     const unpriced = portfolio();

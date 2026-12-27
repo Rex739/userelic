@@ -12,7 +12,7 @@ export interface PortfolioSummary {
   cash: bigint;
   /** Null when lending positions could not be read. */
   borrowed: bigint | null;
-  /** Null when `invested` is. */
+  /** Null when `invested` or `borrowed` is: leaving out an unknown debt would show too much. */
   total: bigint | null;
   /** What each holding's share is measured against; null while any holding has no price. */
   held: bigint | null;
@@ -45,7 +45,7 @@ export function summarizePortfolio(portfolio: Portfolio, assets: Asset[]): Portf
   const cash = sum(true);
   const borrowed = debtUsd === null ? null : BigInt(debtUsd);
   return {
-    rows, invested, cash, borrowed, total: invested === null ? null : invested + cash - (borrowed ?? 0n),
+    rows, invested, cash, borrowed, total: invested === null || borrowed === null ? null : invested + cash - borrowed,
     held: rows.every((row) => row.value !== null) ? sum(false) + cash : null,
     complete: rows.every((row) => row.value !== null) && borrowed !== null,
     decimals: portfolio.valuation.valueDecimals, loans: portfolio.lendingPositions, openFlows: portfolio.openFlows, idleFunds: portfolio.idleFunds,
