@@ -15,7 +15,7 @@ export interface Config {
   templarApiKey?: string;
   templarBaseUrl: string;
   soroswapBaseUrl: string;
-  /** NEAR RPC used only for a recent block hash (universal-account creation). Templar runs on NEAR mainnet. */
+  /** NEAR RPC: a recent block hash (universal-account creation) and reads that follow HOT withdrawals. Templar runs on NEAR mainnet. */
   nearRpcUrl: string;
   /** Blend v2 pool contract ids to inspect for RWA collateral (discovery only). Empty = Blend not configured. */
   blendPools: string[];
@@ -42,6 +42,8 @@ export interface Config {
   usdcTestnetContract?: string;
   /** Account (G...) every signed-in user sees, with everything that moves money refused (VIEW_ONLY_ADDRESS). Unset = normal. */
   viewOnlyAddress?: string;
+  /** Most collateral one wallet may put in XOXNO through us, USD with 7 decimals. 0 stops new deposits and loans. */
+  xoxnoMaxDeposit: bigint;
 }
 
 export class ConfigError extends Error {
@@ -99,6 +101,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     throw new ConfigError("VIEW_ONLY_ADDRESS is not a Stellar account (G...)");
   const setupFee = env.SETUP_FEE_USDC || "0.30";
   if (!/^\d(\.\d{1,7})?$/.test(setupFee) || Number(setupFee) > 5) throw new ConfigError("SETUP_FEE_USDC must be between 0 and 5");
+  const xoxnoLimit = env.XOXNO_MAX_DEPOSIT_USD || "500";
+  if (!/^\d{1,6}$/.test(xoxnoLimit)) throw new ConfigError("XOXNO_MAX_DEPOSIT_USD must be a whole number of dollars (0 to 999999)");
   const d = DEFAULTS[network];
   return {
     network,
@@ -125,5 +129,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     setupFeeUnits: toUnits(setupFee, 7),
     usdcTestnetContract: env.USDC_TESTNET_CONTRACT || undefined,
     viewOnlyAddress: env.VIEW_ONLY_ADDRESS || undefined,
+    xoxnoMaxDeposit: toUnits(xoxnoLimit, 7),
   };
 }

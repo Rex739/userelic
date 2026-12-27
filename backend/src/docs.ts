@@ -40,7 +40,7 @@ const TAGS = {
   Trading: "Buy or sell in three calls: quote, build, submit.",
   Portfolio: "Balances, values and activity of an address.",
   Liquidity: "Compare the ways to turn a holding into USDC.",
-  Lending: "Borrow USDC against a holding, through Templar. Mainnet only.",
+  Lending: "Borrow USDC against a holding, through XOXNO or Templar. Mainnet only.",
   Flows: "Lending actions take several steps. A flow tracks them and says what to sign next.",
   System: "Status of the service.",
 } as const;
@@ -105,16 +105,16 @@ export const OPERATIONS: Record<string, OperationDoc> = {
     example: { assetId: CETES, amount: "100000000" },
   },
 
-  "GET /v1/lending/markets": { tag: "Lending", summary: "List loan markets", description: "Interest, available USDC and the ratios at which collateral is sold.\n\n`marketId` names one market: a pair of collateral and borrowed asset. Pass it unchanged to the other lending routes. For Templar it is the address of the market's contract on NEAR, not a web link: `ixlmcetes-ixlmusdc.v1.tmplr.near` lends USDC against CETES. Templar decides these ids, so always read them from here.\n\n`collateralBridge` is null when the collateral cannot be sent in from Stellar. `borrowingOpen` is false when this server cannot start loans." },
-  "POST /v1/lending/account": { tag: "Lending", summary: "Open a lending account", description: "Returns the account, or a flow with one message to sign when it does not exist yet. The other lending routes also do this when needed.", example: { address: ADDRESS } },
-  "POST /v1/lending/deposit": { tag: "Lending", summary: "Add collateral", description: "Starts a flow. `amount` is in the collateral asset. Refused with 400 `deposit_unsupported` when the market's `collateralBridge` is null.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
+  "GET /v1/lending/markets": { tag: "Lending", summary: "List loan markets", description: "Interest, available USDC and the ratios at which collateral is sold.\n\n`marketId` names one market: a pair of collateral and borrowed asset. Pass it unchanged to the other lending routes. For Templar it is the address of the market's contract on NEAR, not a web link: `ixlmcetes-ixlmusdc.v1.tmplr.near` lends USDC against CETES. Templar decides these ids, so always read them from here. An id that starts with `xoxno:` is a market of XOXNO Lending, on Stellar itself.\n\n`collateralBridge` says how the collateral is sent in from Stellar (`via`: `stellar` when the wallet pays the lender directly, `hot` or `templar` for a bridge, with fees and minimums), and is null when it cannot be. `borrowingOpen` on a market says whether this server can start loans there; the one beside `markets` is true when any market is open.\n\nXOXNO markets also have `maxDepositValue` (the most one wallet may put in through us, over all XOXNO markets), `minCollateralValue` (what a loan needs at least), both in USD with 7 decimals, and `depositRoom`. XOXNO is new and small, and one key controls it: tell users so before they deposit." },
+  "POST /v1/lending/account": { tag: "Lending", summary: "Open a lending account", description: "Templar only; XOXNO needs none. Returns the account, or a flow with one message to sign when it does not exist yet. The other lending routes also do this when needed.", example: { address: ADDRESS } },
+  "POST /v1/lending/deposit": { tag: "Lending", summary: "Add collateral", description: "Starts a flow. `amount` is in the collateral asset. XOXNO refuses more than `maxDepositValue` (`deposit_limit`).\n\nWith `via: hot` the transaction to sign is valid for about a minute. When it has run out (`expired: true`), call `POST /v1/flows/{id}/refresh` for a new one.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
   "POST /v1/lending/borrow": {
     tag: "Lending", summary: "Borrow USDC",
     description: "Starts a flow. `collateralAmount` adds collateral in the same action. A loan may be at most 50% of the collateral's value (`ltv_above_policy`).",
     example: { address: ADDRESS, marketId: MARKET, collateralAmount: "1000000000", borrowAmount: "10000000" },
   },
-  "POST /v1/lending/repay": { tag: "Lending", summary: "Repay a loan", description: "Starts a flow. `amount` is in USDC.", example: { address: ADDRESS, marketId: MARKET, amount: "10000000" } },
-  "POST /v1/lending/withdraw": { tag: "Lending", summary: "Take back collateral", description: "Starts a flow. `amount` is in the collateral asset.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
+  "POST /v1/lending/repay": { tag: "Lending", summary: "Repay a loan", description: "Starts a flow. `amount` is in USDC. At XOXNO, an amount of at least the debt clears it: the wallet pays up to 0.1% more for interest until it lands, and gets the rest back.", example: { address: ADDRESS, marketId: MARKET, amount: "10000000" } },
+  "POST /v1/lending/withdraw": { tag: "Lending", summary: "Take back collateral", description: "Starts a flow. `amount` is in the collateral asset. At XOXNO, the full amount closes the position.", example: { address: ADDRESS, marketId: MARKET, amount: "100000000" } },
 
   "POST /v1/lending/return": { tag: "Lending", summary: "Send leftover money back to Stellar", description: "Starts a flow that returns all of one asset listed in the portfolio's `idleFunds`: what a failed or cancelled action left in the lending account.", example: { address: ADDRESS, assetId: CETES } },
 

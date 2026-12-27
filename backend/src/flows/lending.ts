@@ -4,19 +4,17 @@ import { badRequest } from "../errors.ts";
 import { isStellarAccount } from "../http.ts";
 import { TemplarPositionsSource, USDC_REGISTRY_ID, byTemplar, toMarketView } from "../providers/templar.ts";
 import type { TemplarClient } from "../providers/templar.ts";
-import { VALUE_DECIMALS, ValuationService } from "../valuation/service.ts";
 import type { PriceSource } from "../valuation/service.ts";
 import { registry } from "../registry/service.ts";
 import { assertMemoDepositable, assertNoActiveFlow } from "./engine.ts";
 import type { FlowEngine, FlowView } from "./engine.ts";
 import type { FlowParams } from "./plans.ts";
+import { assertLtv, collateralValue } from "./policy.ts";
 
 export type LendingFlowType = "deposit" | "borrow" | "repay" | "withdraw";
 export interface LendingBody { address: string; marketId: string; amount?: string; collateralAmount?: string; borrowAmount?: string; fromAccount?: boolean }
 export interface LendingInput { address: string; marketId: string; amount?: bigint; collateralAmount?: bigint; borrowAmount?: bigint; fromAccount?: boolean }
 
-/** Borrowing is refused above this loan-to-value against the collateral's NAV (basis points). */
-export const MAX_LTV_BPS = 5_000n;
 const INT64_MAX = 2n ** 63n - 1n;
 
 /** Pure request validation; runs before any provider call (invalid_address, then invalid_amount). */
@@ -56,6 +54,8 @@ export class LendingFlows {
     const deposits = type === "deposit" || (type === "borrow" && input.collateralAmount !== undefined) ? col.registryId
       : type === "repay" ? debt.registryId : undefined;
     const sent = type === "borrow" ? input.collateralAmount : input.amount;
+    const bridges = await this.templar.bridgeTokens();
+    const collateralVia = bridges.get(col.registryId)?.via, borrowVia = bridges.get(debt.registryId)?.via;
     if (deposits && !input.fromAccount) await this.checkBridge(db, deposits, sent!);
     const ua = await this.templar.uaDerive(input.address);
     if (deposits && input.fromAccount) {
@@ -72,9 +72,11 @@ export class LendingFlows {
       await this.checkLtv(input, m.marketId, ua.exists, col, debt);
     }
 
+    if (type === "withdraw" || type === "borrow") await this.engine.assertCanReceive(db, input.address, type === "borrow" ? debt.registryId : col.registryId);
+
     const params: FlowParams = {
       accountId: ua.accountId, marketId: m.marketId, collateralAsset: m.collateralAsset, borrowAsset: m.borrowAsset,
-      collateralRegistryId: col.registryId, borrowRegistryId: debt.registryId,
+      collateralRegistryId: col.registryId, borrowRegistryId: debt.registryId, collateralVia, borrowVia,
       ...(input.amount !== undefined ? { amount: input.amount.toString() } : {}),
       ...(input.collateralAmount !== undefined ? { collateralAmount: input.collateralAmount.toString() } : {}),
       ...(input.borrowAmount !== undefined ? { borrowAmount: input.borrowAmount.toString() } : {}),
@@ -90,16 +92,18 @@ export class LendingFlows {
     const ua = await this.templar.uaDerive(address);
     const idle = ua.exists ? (await this.templar.idleFunds(ua.accountId)).find((f) => f.assetId === assetId) : undefined;
     if (!idle) throw badRequest("nothing_to_return", "the lending account holds none of this asset", { assetId });
-    return this.engine.start(db, "return", address, { accountId: ua.accountId, returnAsset: idle.templarAssetId, amount: idle.amount, accountExists: true });
+    await this.engine.assertCanReceive(db, address, assetId);
+    const returnVia = (await this.templar.bridgeTokens()).get(assetId)?.via;
+    return this.engine.start(db, "return", address, { accountId: ua.accountId, returnAsset: idle.templarAssetId, amount: idle.amount, returnVia, accountExists: true });
   }
 
-  /** Only what the bridge lists, and at least its minimum, may be sent to it: anything else would not be credited. */
+  /** Only what a bridge carries, and at least its minimum, may be sent to it: anything else would not be credited. */
   private async checkBridge(db: Db, assetId: string, amount: bigint): Promise<void> {
     const asset = await registry.get(db, assetId);
-    assertMemoDepositable(asset);
-    if (amount > INT64_MAX) throw badRequest("invalid_amount", "amount exceeds what a Stellar payment can carry");
     const token = (await this.templar.bridgeTokens()).get(assetId);
-    if (!token) throw badRequest("deposit_unsupported", `the bridge does not accept ${asset.code} from Stellar`, { assetId });
+    if (!token) throw badRequest("deposit_unsupported", `no bridge accepts ${asset.code} from Stellar`, { assetId });
+    if (token.via === "templar") assertMemoDepositable(asset);
+    if (asset.kind === "classic" && amount > INT64_MAX) throw badRequest("invalid_amount", "amount exceeds what a Stellar payment can carry");
     if (amount < BigInt(token.minDeposit))
       throw badRequest("below_bridge_minimum", "the amount is below the bridge's minimum", { minimum: token.minDeposit, decimals: asset.decimals });
   }
@@ -119,17 +123,6 @@ export class LendingFlows {
         owed += BigInt(p.debt.amount);
       }
     }
-    const v = await new ValuationService(this.prices, this.now, USDC_REGISTRY_ID)
-      .value([{ assetId: col.registryId, amount: collateral, decimals: col.decimals }]);
-    const item = v.items[0]!;
-    if (item.valuationStatus !== "ok" || item.value === null)
-      throw badRequest("nav_unavailable", "no fresh NAV for the collateral; borrowing is refused until one is available",
-        { assetId: col.registryId, valuationStatus: item.valuationStatus });
-    const collateralValue = BigInt(item.value);
-    const debtValue = (owed * 10n ** BigInt(VALUE_DECIMALS) + 10n ** BigInt(debt.decimals) - 1n) / 10n ** BigInt(debt.decimals); // round up
-    if (debtValue * 10_000n > collateralValue * MAX_LTV_BPS)
-      throw badRequest("ltv_above_policy", "the borrow would exceed 50% loan-to-value of the collateral's NAV", {
-        maxLtvPct: "50", collateralValue: collateralValue.toString(), debtAfter: debtValue.toString(), valueDecimals: VALUE_DECIMALS,
-      });
+    assertLtv(await collateralValue(this.prices, this.now, [{ assetId: col.registryId, amount: collateral, decimals: col.decimals }]), owed, debt.decimals);
   }
 }

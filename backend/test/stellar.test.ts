@@ -73,7 +73,7 @@ test("getAccount reads whether senders must add a memo", async () => {
 test("getAccount unknown account", async () => {
   const f = fakeFetch({ [`GET ${HZ}/accounts/GNOPE`]: () => new Response("{}", { status: 404 }) });
   const a = await new StellarClient(testConfig, f).getAccount("GNOPE");
-  assert.deepEqual(a, { exists: false, balances: [], subentries: 0, sequence: "0", memoRequired: false });
+  assert.deepEqual(a, { exists: false, balances: [], subentries: 0, sequence: "0", sequenceLedger: 0, spendableXlm: 0n, memoRequired: false });
 });
 
 test("getIssuerFlags", async () => {

@@ -14,7 +14,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 
 export const TEST_USDC_CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 1));
 
-type Handler = (req: Request) => Response | object;
+type Handler = (req: Request) => Response | object | Promise<Response | object>;
 
 export type FakeFetch = typeof fetch & { calls: Request[]; unmatched: string[] };
 
@@ -34,7 +34,7 @@ export function fakeFetch(routes: Record<string, Handler>): FakeFetch {
       err.name = "FakeFetchUnmatched";
       throw err;
     }
-    const out = h(req);
+    const out = await h(req);
     return out instanceof Response ? out : Response.json(out);
   }) as FakeFetch;
   fn.calls = calls;
@@ -58,6 +58,7 @@ export const testConfig: Config = {
   accountFundingStroops: 25_000_000n,
   accountFundingDailyLimit: 50,
   setupFeeUnits: 3_000_000n,
+  xoxnoMaxDeposit: 5_000_000_000n,
   usdcTestnetContract: TEST_USDC_CONTRACT,
 };
 

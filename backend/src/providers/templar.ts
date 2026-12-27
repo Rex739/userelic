@@ -88,7 +88,8 @@ export interface TemplarMarket {
 }
 
 /** How the bridge moves one Stellar asset. Amounts are in the asset's base units. */
-export interface BridgeToken { withdrawFee: string; minDeposit: string; minWithdraw: string }
+export type BridgeName = "templar" | "hot";
+export interface BridgeToken { via: BridgeName; withdrawFee: string; minDeposit: string; minWithdraw: string }
 /** Money in a user's lending account that is not in any market: what an unfinished or failed action left behind. */
 export interface IdleFunds { assetId: string; templarAssetId: string; amount: string; decimals: number }
 
@@ -294,8 +295,9 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
 
   private bridgeCache?: { at: number; value: Promise<Map<string, BridgeToken>> };
   /**
-   * The Stellar assets the bridge lists, by registry id. An asset missing here must never be sent to the bridge's
-   * deposit address: nothing would credit it. Kept for a few minutes; a failed read is not kept.
+   * How each of our assets crosses to NEAR, by registry id: Templar's bridge where it lists the asset, HOT's otherwise.
+   * An asset Templar does not list must never go to its deposit address: nothing would credit it. Kept for a few
+   * minutes; a failed read is not kept.
    */
   bridgeTokens(): Promise<Map<string, BridgeToken>> {
     if (this.bridgeCache && Date.now() - this.bridgeCache.at < BRIDGE_TOKENS_TTL_MS) return this.bridgeCache.value;
@@ -313,10 +315,12 @@ export class TemplarClient implements PriceSource, BorrowQuoteSource {
       const m = /^stellar:mainnet:([A-Za-z0-9]{1,12}):(G[A-Z2-7]{55})$/.exec(String(t?.defuseAssetId));
       if (!m) continue;
       out.set(`stellar:${sacAddress(m[1]!, m[2]!, "mainnet")}`, {
-        withdrawFee: rawAmount(t.withdrawalFee, "withdrawalFee"), minDeposit: rawAmount(t.minDepositAmount, "minDepositAmount"),
+        via: "templar", withdrawFee: rawAmount(t.withdrawalFee, "withdrawalFee"), minDeposit: rawAmount(t.minDepositAmount, "minDepositAmount"),
         minWithdraw: rawAmount(t.minWithdrawalAmount, "minWithdrawalAmount"),
       });
     }
+    for (const { registryId } of ASSET_TABLE)
+      if (!out.has(registryId)) out.set(registryId, { via: "hot", withdrawFee: "0", minDeposit: "1", minWithdraw: "1" });
     return out;
   }
 

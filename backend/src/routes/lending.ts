@@ -9,6 +9,8 @@ import type { BlendMarketView } from "../providers/blend.ts";
 import { toMarketView } from "../providers/templar.ts";
 import { AccountResponse, FlowResponse, MarketsResponse, responses } from "../schemas.ts";
 import { registry } from "../registry/service.ts";
+import { isXoxnoMarket } from "../providers/xoxno.ts";
+import { XoxnoFlows } from "../flows/xoxno.ts";
 import { LendingFlows, parseLendingBody } from "../flows/lending.ts";
 import type { LendingBody } from "../flows/lending.ts";
 import { flowEngine } from "./flows.ts";
@@ -32,15 +34,16 @@ const ReturnBody = Type.Object({ address: Type.String(), assetId: Type.String() 
  */
 export function assertLendingNetwork(config: Config): void {
   if (config.network !== "mainnet")
-    throw new AppError(400, "network_unsupported", "Templar lending is mainnet-only", { network: config.network });
+    throw new AppError(400, "network_unsupported", "lending is mainnet-only", { network: config.network });
 }
 const notConfigured = () => new AppError(503, "provider_not_configured", "templar API key is not configured", { provider: "templar" });
 
 export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteHook) {
   // Proof-of-work routes: one shared 5/min per-IP budget (powLimit) instead of the global defaults.
   const pow = { config: { rateLimit: false as const }, onRequest: powLimit };
-  // Anyone may read markets; opening accounts and moving money needs our Templar key.
-  const canLend = !!deps.config.templarApiKey && !deps.config.viewOnlyAddress;
+  // Anyone may read markets; at Templar, opening accounts and moving money needs our key.
+  const templarOpen = !!deps.config.templarApiKey && !deps.config.viewOnlyAddress;
+  const xoxnoOpen = !!deps.clients.xoxno && deps.config.xoxnoMaxDeposit > 0n && !deps.config.viewOnlyAddress;
   const lendingClient = () => {
     if (!deps.clients.templar || !deps.config.templarApiKey) throw notConfigured();
     return deps.clients.templar;
@@ -48,12 +51,17 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
 
   const lendingFlows = () => new LendingFlows({ templar: lendingClient(), engine: flowEngine(deps), prices: deps.clients.prices, now: deps.now });
 
+  const xoxnoFlows = () => {
+    if (!deps.clients.xoxno) throw new AppError(503, "provider_not_configured", "xoxno is not configured", { provider: "xoxno" });
+    return new XoxnoFlows({ xoxno: deps.clients.xoxno, engine: flowEngine(deps), prices: deps.clients.prices, maxDeposit: deps.config.xoxnoMaxDeposit, now: deps.now });
+  };
+
   app.get("/v1/lending/markets", { schema: { response: responses(MarketsResponse) } }, async (req) => {
     assertLendingNetwork(deps.config);
     const templar = deps.clients.templar;
-    const blend = deps.clients.blend;
+    const { blend, xoxno } = deps.clients;
     const pools = deps.config.blendPools;
-    if (!templar && !(blend && pools.length)) throw notConfigured();
+    if (!templar && !xoxno && !(blend && pools.length)) throw notConfigured();
     const markets: object[] = [];
     if (templar) {
       // Null for an asset means it cannot be moved in or out right now.
@@ -77,7 +85,17 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
             if (!(e instanceof AppError && e.code === "unknown_asset")) throw e; // not in this network's registry
           }
         }
-        markets.push({ ...view, state, collateralBridge: transfer(view.collateralAssetId), borrowBridge: transfer(view.borrowAssetId) });
+        markets.push({ ...view, state, borrowingOpen: templarOpen, collateralBridge: transfer(view.collateralAssetId), borrowBridge: transfer(view.borrowAssetId) });
+      }
+    }
+    if (xoxno) {
+      try {
+        // Nothing crosses a bridge: the wallet pays XOXNO directly.
+        const direct = { via: "stellar", withdrawFee: "0", minDeposit: "1", minWithdraw: "1" };
+        for (const m of await xoxno.markets())
+          markets.push({ ...m, borrowingOpen: xoxnoOpen && m.state !== "disabled", maxDepositValue: deps.config.xoxnoMaxDeposit.toString(), collateralBridge: direct, borrowBridge: direct });
+      } catch (err) {
+        req.log.warn({ err }, "xoxno markets unavailable; skipping them");
       }
     }
     if (blend) {
@@ -90,7 +108,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
         }
       }
     }
-    return { markets, borrowingOpen: canLend };
+    return { markets, borrowingOpen: templarOpen || xoxnoOpen };
   });
 
   // Universal account for a Stellar key: exists, or an `account` flow whose one step is the SEP-53 create message.
@@ -117,7 +135,7 @@ export function lendingRoutes(app: FastifyInstance, deps: Deps, powLimit: RouteH
     }, async (req) => {
       assertLendingNetwork(deps.config);
       const input = parseLendingBody(type, req.body as LendingBody);
-      const flows = lendingFlows();
+      const flows = isXoxnoMarket(input.marketId) ? xoxnoFlows() : lendingFlows();
       await assertOwner(deps, req, input.address);
       return flows.start(deps.db, type, input);
     });

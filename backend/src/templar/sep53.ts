@@ -133,13 +133,18 @@ export function sep53Digest(message: string): Buffer {
  * signature is a 400 here rather than a relayer rejection.
  */
 export function buildExecutePayload(stellarAddress: string, message: string, signatureBase64: string): string {
+  const envelope = { Sep53: { key: stellarAddress, message, signature: nearSignature(stellarAddress, message, signatureBase64) } };
+  return Buffer.from(JSON.stringify(envelope), "utf8").toString("base64");
+}
+
+/** A wallet's SEP-53 signature, checked and in the form NEAR contracts read (`ed25519:<base58>`). */
+export function nearSignature(stellarAddress: string, message: string, signatureBase64: string): string {
   if (!StrKey.isValidEd25519PublicKey(stellarAddress))
     throw badRequest("invalid_address", "expected a Stellar G... account address");
   const sig = /^[A-Za-z0-9+/]+={0,2}$/.test(signatureBase64) ? Buffer.from(signatureBase64, "base64") : Buffer.alloc(0);
   if (sig.length !== 64 || !Keypair.fromPublicKey(stellarAddress).verify(sep53Digest(message), sig))
     throw badRequest("invalid_signature", "the signature does not verify for this address and message");
-  const envelope = { Sep53: { key: stellarAddress, message, signature: SIG_PREFIX + base58Encode(sig) } };
-  return Buffer.from(JSON.stringify(envelope), "utf8").toString("base64");
+  return SIG_PREFIX + base58Encode(sig);
 }
 
 // ---- execute message ----

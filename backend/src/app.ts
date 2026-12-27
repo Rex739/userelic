@@ -25,11 +25,14 @@ import { SoroswapClient } from "./providers/soroswap.ts";
 import { PrivyClient } from "./providers/privy.ts";
 import { BlendDiscovery } from "./providers/blend.ts";
 import { TemplarClient, TemplarPositionsSource } from "./providers/templar.ts";
+import { XoxnoClient } from "./providers/xoxno.ts";
+import { AllPositions } from "./portfolio/positions.ts";
 
 export interface Clients {
   stellar?: StellarClient;
   soroswap?: SoroswapClient;
   templar?: TemplarClient;
+  xoxno?: XoxnoClient;
   blend?: BlendDiscovery;
   privy?: PrivyClient;
   prices?: PriceSource; // createClients wires the Templar implementations on mainnet when a key is configured
@@ -57,8 +60,12 @@ export function createClients(config: Config, fetchFn: FetchLike, db: Db): Clien
   const clients: Clients = { stellar, soroswap: new SoroswapClient(config, fetchFn) };
   if (config.network === "mainnet") {
     const templar = new TemplarClient(config, fetchFn);
-    Object.assign(clients, { templar, prices: templar });
-    if (config.templarApiKey) Object.assign(clients, { borrow: templar, positions: new TemplarPositionsSource(templar) });
+    const xoxno = new XoxnoClient(stellar);
+    Object.assign(clients, {
+      templar, xoxno, prices: templar,
+      positions: new AllPositions({ ...(config.templarApiKey ? { templar: new TemplarPositionsSource(templar) } : {}), xoxno }),
+    });
+    if (config.templarApiKey) clients.borrow = templar;
   }
   if (config.privyAppId && config.privyAppSecret)
     clients.privy = new PrivyClient(config.privyAppId, config.privyAppSecret, fetchFn);

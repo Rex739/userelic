@@ -15,20 +15,24 @@ import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "d
 import {
   Account, Asset, Keypair, Memo, Operation, StrKey, TransactionBuilder,
 } from "@stellar/stellar-sdk";
+import type { Transaction, xdr } from "@stellar/stellar-sdk";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { flowSteps, flows } from "../db/schema.ts";
 import { fromUnits, parseJsonRaw } from "../amounts.ts";
-import { AppError, badRequest, conflict, notFound } from "../errors.ts";
+import { AppError, badRequest, conflict, notFound, providerUnavailable } from "../errors.ts";
 import { isStellarAccount } from "../http.ts";
 import type { FetchLike } from "../http.ts";
+import { DEPOSIT_TTL_SEC, HOT_CONTRACT, HotBridge, depositArgs, registerKeyTx, withdrawalMessage } from "../providers/hot.ts";
 import { byTemplar, normTemplarId } from "../providers/templar.ts";
 import type { TemplarClient } from "../providers/templar.ts";
+import { XOXNO_CONTROLLER, XoxnoClient, explainRefusal } from "../providers/xoxno.ts";
+import type { XoxnoAction } from "../providers/xoxno.ts";
 import { registry } from "../registry/service.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
-import type { StellarClient } from "../stellar/client.ts";
+import type { StellarAccount, StellarClient } from "../stellar/client.ts";
 import { AccountService } from "../templar/account.ts";
-import { base58Encode, buildExecuteMessage, buildExecutePayload, sep53Digest } from "../templar/sep53.ts";
+import { base58Encode, buildExecuteMessage, buildExecutePayload, nearSignature, sep53Digest } from "../templar/sep53.ts";
 import type { ExecutionParameters, NearTx } from "../templar/sep53.ts";
 import { planFlow } from "./plans.ts";
 import type { FlowParams, FlowType, PrepareStepKind } from "./plans.ts";
@@ -80,6 +84,11 @@ const RETRY_MAX_MS = 5 * 60_000;
 /** A Stellar transaction to sign is valid for this long; it is rebuilt a minute before it runs out. */
 const STELLAR_TX_TTL_SEC = 15 * 60;
 const REBUILD_MARGIN_SEC = 60;
+/** Shorter, because a contract call's fee is worked out for the moment it is built. */
+const XOXNO_TX_TTL_SEC = 5 * 60;
+const HOT_REBUILD_MARGIN_SEC = 15; // a HOT deposit is only valid for DEPOSIT_TTL_SEC
+/** A withdrawal must be signed this long before its deadline, which leaves time to carry it out. */
+const INTENT_SIGN_MARGIN_MS = 5 * 60_000;
 const BASE_FEE = "1000";
 const MAX_LOOP = 64;
 const TEMPLAR_CHAIN = "stellar:mainnet";
@@ -90,6 +99,11 @@ type StepRow = typeof flowSteps.$inferSelect;
 type StepSet = Partial<Omit<StepRow, "id" | "flowId" | "idempotencyKey">>;
 type Obj = Record<string, any>;
 
+const accountOf = (flow: FlowRow): string => {
+  const { accountId } = flow.params as FlowParams;
+  if (!accountId) throw new AppError(500, "flow_corrupt", "the flow has no lending account");
+  return accountId;
+};
 const flowNotFound = (flowId: string) => notFound("flow_not_found", "unknown flow", { flowId });
 const unexpected = (provider: string, field: string) =>
   new AppError(502, "provider_unavailable", `${provider} returned an unexpected response`, { provider, field });
@@ -119,8 +133,8 @@ function nearTokenId(templarId: string): string {
 
 /**
  * The bridge attributes a Stellar deposit by its memo ("must be attached or the deposit is unattributable"), and a
- * Soroban transaction cannot carry a memo. Only classic assets (payment operation + memo) can be bridged until a
- * memo-equivalent for SEP-41 transfers (e.g. a muxed destination) is confirmed with Templar/HOT.
+ * Soroban transaction cannot carry a memo. Templar's bridge therefore takes only classic assets (payment operation +
+ * memo); HOT's bridge names the receiver in the contract call and takes both.
  */
 export function assertMemoDepositable(asset: { id: string; code: string; kind: string; issuer: string | null }): void {
   if (asset.kind !== "classic" || !asset.issuer)
@@ -213,7 +227,20 @@ export class FlowEngine {
     return this.d.stellar;
   }
 
+  private hot(): HotBridge {
+    return new HotBridge(this.d.config, this.d.fetch);
+  }
+
   // ---- public API ----
+
+  /** Refuses to send a classic asset to an account that has not accepted it: the bridge could not pay it out. */
+  async assertCanReceive(db: Db, address: string, assetId: string): Promise<void> {
+    const asset = await registry.get(db, assetId);
+    if (asset.kind !== "classic") return;
+    const { balances } = await this.stellar().getAccount(address);
+    if (!balances.some((b) => b.assetId === assetId && b.authorized))
+      throw badRequest("destination_cannot_receive", `your Stellar account does not accept ${asset.code} yet`, { assetId });
+  }
 
   /**
    * Create a flow and run it until it needs a signature or must wait. `accountExists` (with `accountId`) skips the
@@ -225,12 +252,13 @@ export class FlowEngine {
     const { accountExists: known, ...rest } = params;
     let accountExists = known;
     let accountId = rest.accountId;
-    if (accountExists === undefined || !accountId) {
+    if (rest.provider === "xoxno") accountExists = true; // XOXNO opens an account with the first deposit
+    else if (accountExists === undefined || !accountId) {
       const ua = await this.templar().uaDerive(address);
       accountId = ua.accountId;
       accountExists = ua.exists;
     }
-    const p: FlowParams = { ...rest, accountId };
+    const p: FlowParams = { ...rest, ...(accountId ? { accountId } : {}) };
     if (type === "account") {
       const [open] = await db.select({ id: flows.id }).from(flows)
         .where(and(eq(flows.address, address), eq(flows.type, "account"), eq(flows.status, "active")))
@@ -316,18 +344,19 @@ export class FlowEngine {
         if (!env.signatures.some((sig) => source.verify(hashBytes, Buffer.from(sig.signature.value))))
           throw badRequest("invalid_signature", "the transaction is not signed by the flow's Stellar account");
         next = { ...input, signedXdr: body.signedXdr };
-      } else if (step.kind === "ua_sign") {
+      } else if (step.kind === "ua_sign" || step.kind === "intent_sign") {
         if (!hasSig) throw conflict("unexpected_signature", "this step needs a SEP-53 message signature (signature)", { kind: step.kind });
         if (expired) throw conflict("signature_expired", "the message to sign has expired; refresh the flow for a new one");
-        let payload: string;
+        const message = String(signing.message);
         try {
-          payload = buildExecutePayload(flow.address, String(signing.message), body.signature!);
+          next = step.kind === "ua_sign"
+            ? { ...input, payload: buildExecutePayload(flow.address, message, body.signature!) }
+            : { ...input, message, signature: nearSignature(flow.address, message, body.signature!) };
         } catch (e) {
           if (e instanceof AppError && e.code === "invalid_signature" && signsPrevious(flow.address, input, body.signature!))
             throw conflict("signature_expired", "this signature is for a message that expired and was replaced; sign the current one");
           throw e;
         }
-        next = { ...input, payload };
       } else {
         throw conflict("unexpected_signature", "this step does not take a signature", { kind: step.kind });
       }
@@ -460,6 +489,8 @@ export class FlowEngine {
       case "prepare": return this.prepare(tx, flow, step);
       case "wait_deposit": return this.waitDeposit(tx, flow, step);
       case "wait_withdraw": return this.waitWithdraw(tx, step);
+      case "intent_sign": return submitted ? this.sendIntent(tx, flow, step) : this.buildIntent(tx, flow, step);
+      case "wait_payout": return this.waitPayout(tx, flow, step);
       default: throw new AppError(500, "unknown_step_kind", `unknown step kind ${step.kind}`);
     }
   }
@@ -488,17 +519,98 @@ export class FlowEngine {
     return counts;
   }
 
+  /** Ask the user to sign `built`. A transaction it replaces is remembered, so signing that one says it expired. */
+  private async askStellar(tx: Db, step: StepRow, built: Transaction, maxTime: number, marginSec: number, extra: Obj = {}): Promise<void> {
+    const input = step.input as Obj;
+    await this.updateStep(tx, step, {
+      status: "awaiting_signature", nextCheckAt: null,
+      input: {
+        ...input, ...extra, txHash: Buffer.from(built.hash()).toString("hex"),
+        ...(input.txHash ? { previousTxHashes: remember(input.previousTxHashes, input.txHash) } : {}),
+      },
+      signing: {
+        kind: "stellar_tx", xdr: built.toXDR(), networkPassphrase: built.networkPassphrase, description: step.description,
+        expiresAt: new Date((maxTime - marginSec) * 1000).toISOString(),
+      },
+    });
+  }
+
+  /** The user's account, as of `minLedger` or later, holding enough of what the call takes. */
+  private async payer(tx: Db, flow: FlowRow, minLedger = 0): Promise<{ account: StellarAccount; held: (assetId: string) => Promise<bigint> }> {
+    const stellar = this.stellar();
+    const account = await stellar.getAccount(flow.address);
+    if (!account.exists) throw badRequest("account_not_found", "the Stellar account does not exist on this network");
+    if (account.sequenceLedger < minLedger) throw providerUnavailable("horizon"); // not caught up with the previous step
+    return {
+      account,
+      held: async (assetId) => (await registry.get(tx, assetId)).kind === "classic"
+        ? account.balances.find((b) => b.assetId === assetId)?.balance ?? 0n
+        : stellar.getTokenBalance(assetId.slice("stellar:".length), flow.address),
+    };
+  }
+
+  /** Build a contract call that takes `pays` of `assetId` from the wallet, and ask the user to sign it. */
+  private async askContractCall(tx: Db, flow: FlowRow, step: StepRow, c: {
+    contractId: string; method: string; args: () => xdr.ScVal[]; pays: bigint; assetId: string; maxTime: number; marginSec: number; minLedger?: number;
+    payer?: Awaited<ReturnType<FlowEngine["payer"]>>;
+  }): Promise<void> {
+    const { account, held } = c.payer ?? await this.payer(tx, flow, c.minLedger);
+    const available = c.pays > 0n ? await held(c.assetId) : 0n;
+    if (available < c.pays)
+      throw badRequest("insufficient_balance", `your Stellar account does not hold that much ${(await registry.get(tx, c.assetId)).code}`,
+        { assetId: c.assetId, available: available.toString() });
+    const built = await this.stellar().buildContractCall({
+      address: flow.address, sequence: account.sequence, contractId: c.contractId, method: c.method, args: c.args(), maxTime: c.maxTime, minLedger: c.minLedger,
+    });
+    if (account.spendableXlm < BigInt(built.fee))
+      throw badRequest("insufficient_xlm", "your Stellar account needs more XLM for the network fee", { needed: built.fee, available: account.spendableXlm.toString() });
+    await this.askStellar(tx, step, built, c.maxTime, c.marginSec);
+  }
+
+  /** Build one XOXNO action. After a step of this flow, only data that includes that step is used. */
+  private async buildXoxno(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
+    const input = step.input as { xoxno: XoxnoAction; assetId: string; amount: string };
+    const { marketId } = flow.params as FlowParams;
+    const minLedger = Number(((await this.before(tx, step, "stellar_tx"))?.result as Obj | null)?.ledger ?? 0);
+    const payer = await this.payer(tx, flow, minLedger);
+    const held = input.xoxno === "repay" ? await payer.held(input.assetId) : 0n;
+    const call = await new XoxnoClient(this.stellar()).call(flow.address, marketId!, input.xoxno, BigInt(input.amount), held);
+    if (!call) {
+      if (minLedger) throw providerUnavailable("stellar-rpc"); // the deposit that opened the account is not visible yet
+      throw badRequest("position_not_found", "there is no such position at XOXNO");
+    }
+    await this.askContractCall(tx, flow, step, {
+      contractId: XOXNO_CONTROLLER, method: input.xoxno, args: () => call.args, pays: call.pays, assetId: input.assetId, payer, minLedger,
+      maxTime: Math.floor(this.d.now().getTime() / 1000) + XOXNO_TX_TTL_SEC, marginSec: REBUILD_MARGIN_SEC,
+    }).catch((e) => { throw explainRefusal(e); });
+  }
+
+  /** Build the call to HOT's contract that deposits into the user's lending account. */
+  private async buildHotDeposit(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
+    const input = step.input as Obj;
+    const asset = await registry.get(tx, input.assetId);
+    const contractId = asset.id.slice("stellar:".length);
+    const amount = BigInt(input.amount);
+    const now = this.d.now();
+    const maxTime = Math.floor(now.getTime() / 1000) + DEPOSIT_TTL_SEC;
+    await this.askContractCall(tx, flow, step, {
+      contractId: HOT_CONTRACT, method: "deposit", pays: amount, assetId: asset.id, maxTime, marginSec: HOT_REBUILD_MARGIN_SEC,
+      args: () => depositArgs({ from: flow.address, accountId: accountOf(flow), contractId, amount, now }),
+    });
+  }
+
   /** Build the bridge payment (a classic payment carrying the deposit memo) for the user to sign. */
   private async buildStellar(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
     const input = step.input as Obj;
-    const p = flow.params as FlowParams;
+    if (input.xoxno) return this.buildXoxno(tx, flow, step);
+    if (input.via === "hot") return this.buildHotDeposit(tx, flow, step);
     const stellar = this.stellar();
     const asset = await registry.get(tx, input.assetId);
     assertMemoDepositable(asset);
-    const dep = await this.templar().depositAddress(p.accountId);
+    const dep = await this.templar().depositAddress(accountOf(flow));
     if (!StrKey.isValidEd25519PublicKey(dep.address)) throw unexpected("templar", "address");
     // Matching deposits already on record are not ours: wait_deposit needs one more than this.
-    const baseline = input.baseline ?? await this.depositCounts(p.accountId, dep.address, input.templarAssetId, input.amount);
+    const baseline = input.baseline ?? await this.depositCounts(accountOf(flow), dep.address, input.templarAssetId, input.amount);
     const acct = await stellar.getAccount(flow.address);
     if (!acct.exists) throw badRequest("account_not_found", "the Stellar account does not exist on this network");
     let memo: Memo;
@@ -511,26 +623,17 @@ export class FlowEngine {
     const built = builder.addOperation(Operation.payment({
       destination: dep.address, asset: new Asset(asset.code, asset.issuer!), amount: fromUnits(BigInt(input.amount), 7),
     })).build();
-    await this.updateStep(tx, step, {
-      status: "awaiting_signature", nextCheckAt: null,
-      input: {
-        ...input, baseline, depositAddress: dep.address, memo: dep.memo, txHash: Buffer.from(built.hash()).toString("hex"),
-        ...(input.txHash ? { previousTxHashes: remember(input.previousTxHashes, input.txHash) } : {}),
-      },
-      signing: {
-        kind: "stellar_tx", xdr: built.toXDR(), networkPassphrase: passphrase, description: step.description,
-        expiresAt: new Date((maxTime - REBUILD_MARGIN_SEC) * 1000).toISOString(),
-      },
-    });
+    await this.askStellar(tx, step, built, maxTime, REBUILD_MARGIN_SEC, { baseline, depositAddress: dep.address, memo: dep.memo });
   }
 
   private async sendStellar(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
     const stellar = this.stellar();
     const prior = (step.result ?? {}) as Obj;
+    const action = (step.input as Obj).xoxno as XoxnoAction | undefined;
     const rec = typeof prior.transactionId === "string"
       ? await stellar.refresh(tx, prior.transactionId)
       : await stellar.submitSigned(tx, {
-        xdr: (step.input as Obj).signedXdr, address: flow.address, kind: "bridge_deposit", flowStepId: step.id,
+        xdr: (step.input as Obj).signedXdr, address: flow.address, kind: action ? `lending_${action}` : "bridge_deposit", flowStepId: step.id,
         pollCapMs: this.d.stellarPollCapMs ?? FLOW_STELLAR_POLL_CAP_MS,
       });
     const result = { transactionId: rec.id, hash: rec.hash, ...(rec.ledger !== undefined ? { ledger: rec.ledger } : {}) };
@@ -560,12 +663,17 @@ export class FlowEngine {
         expiresAt: new Date(this.d.now().getTime() + (maxAgeSec - margin) * 1000).toISOString(),
       };
     } else {
-      const accountId = (flow.params as FlowParams).accountId;
+      const accountId = accountOf(flow);
       const ep = (await templar.executionParameters(accountId, `Sep53:${flow.address}`)) as Obj | null;
       if (!ep || typeof ep.parameters !== "object" || ep.parameters === null) throw unexpected("templar", "parameters");
       const txs = [parseJsonRaw(String(input.txJson)) as NearTx];
       signing = { kind: "sep53_message", message: buildExecuteMessage(ep.parameters as ExecutionParameters, accountId, txs), description: step.description };
     }
+    await this.askMessage(tx, step, signing);
+  }
+
+  private async askMessage(tx: Db, step: StepRow, signing: Obj): Promise<void> {
+    const input = step.input as Obj;
     const old = (step.signing as Obj | null)?.message;
     await this.updateStep(tx, step, {
       status: "awaiting_signature", signing, nextCheckAt: null,
@@ -592,6 +700,37 @@ export class FlowEngine {
     });
   }
 
+  // ---- intent_sign: withdrawals through HOT ----
+
+  private async buildIntent(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
+    const { templarAssetId, amount } = step.input as { templarAssetId: string; amount: string };
+    const { message, deadline } = withdrawalMessage({
+      accountId: accountOf(flow), address: flow.address, templarAssetId: normTemplarId(templarAssetId), amount, now: this.d.now(),
+    });
+    await this.askMessage(tx, step, {
+      kind: "sep53_message", message, description: step.description, expiresAt: new Date(deadline.getTime() - INTENT_SIGN_MARGIN_MS).toISOString(),
+    });
+  }
+
+  /** Has HOT carry out the signed withdrawal. A refusal is final only after the deadline: until then it may still happen. */
+  private async sendIntent(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
+    const { message, signature } = step.input as { message: string; signature: string };
+    const hot = this.hot();
+    let nearTx = await hot.settledTx(message);
+    let refusal: string | undefined;
+    if (!nearTx) {
+      refusal = await hot.publish(flow.address, message, signature);
+      nearTx = await hot.settledTx(message);
+    }
+    if (nearTx) return this.updateStep(tx, step, { status: "succeeded", result: { nearTx }, nextCheckAt: null });
+    if (refusal !== undefined && Date.parse(JSON.parse(message).deadline) <= this.d.now().getTime())
+      return this.updateStep(tx, step, {
+        status: "failed", nextCheckAt: null, error: { code: "withdrawal_refused", message: "the bridge refused the withdrawal", details: { reason: refusal } },
+      });
+    if (refusal !== undefined) return this.wait(tx, step, { refusal });
+    await this.updateStep(tx, step, { nextCheckAt: new Date(this.d.now().getTime() + POLL_MS) });
+  }
+
   // ---- prepare ----
 
   private async prepare(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
@@ -600,9 +739,14 @@ export class FlowEngine {
     const templar = this.templar();
     let raw: Obj;
     let summary: Obj = {};
-    if (input.prepareKind === "bridge_withdraw") {
+    if (input.prepareKind === "hot_withdraw") {
+      const assetId = byTemplar(String(input.templarAssetId))!.registryId;
+      await this.assertCanReceive(tx, flow.address, assetId);
+      raw = { transactions: await this.hot().hasKey(accountOf(flow), flow.address) ? [] : [{ ...registerKeyTx(flow.address), description: "Allow your Stellar key to send money from your lending account" }] };
+      summary = { bridgeFee: "0", assetId };
+    } else if (input.prepareKind === "bridge_withdraw") {
       raw = (await templar.withdrawPrepare({
-        accountId: p.accountId, token: nearTokenId(String(input.templarAssetId)), amount: input.amount,
+        accountId: accountOf(flow), token: nearTokenId(String(input.templarAssetId)), amount: input.amount,
         recipientAddress: flow.address, chain: TEMPLAR_CHAIN,
       })) as Obj;
       if (!raw || typeof raw !== "object") throw unexpected("templar", "withdraw");
@@ -610,7 +754,7 @@ export class FlowEngine {
       summary.assetId = byTemplar(String(input.templarAssetId))?.registryId; // what the fees are in
     } else {
       const body: Obj = {
-        marketContract: p.marketId, accountId: p.accountId,
+        marketContract: p.marketId, accountId: accountOf(flow),
         publicKey: `ed25519:${base58Encode(StrKey.decodeEd25519PublicKey(flow.address))}`,
       };
       if (input.prepareKind === "borrow") {
@@ -657,12 +801,41 @@ export class FlowEngine {
     const input = step.input as Obj;
     const sent = await this.before(tx, step, "stellar_tx");
     const si = (sent?.input ?? {}) as Obj;
+    if (si.via === "hot") return this.waitHotDeposit(tx, flow, step, String((sent!.result as Obj).hash));
     if (typeof si.depositAddress !== "string" || !si.baseline) throw new AppError(500, "flow_corrupt", "wait_deposit has no preceding deposit");
-    const counts = await this.depositCounts((flow.params as FlowParams).accountId, si.depositAddress, input.templarAssetId, input.amount);
+    const counts = await this.depositCounts(accountOf(flow), si.depositAddress, input.templarAssetId, input.amount);
     if (counts.completed > si.baseline.completed) return this.updateStep(tx, step, { status: "succeeded", result: { credited: true }, nextCheckAt: null });
     if (counts.failed > si.baseline.failed)
       return this.updateStep(tx, step, { status: "failed", nextCheckAt: null, error: { code: "deposit_failed", message: "the bridge reported the deposit as failed" } });
     await this.wait(tx, step);
+  }
+
+  /** The money is already at the bridge, so no answer of HOT's ends the flow: it is asked again until it credits. */
+  private async waitHotDeposit(tx: Db, flow: FlowRow, step: StepRow, hash: string): Promise<void> {
+    try {
+      await this.hot().credit(hash, accountOf(flow));
+    } catch (e) {
+      if (!(e instanceof AppError) || e.code !== "provider_rejected") throw e;
+      return this.wait(tx, step, { lastError: { ...errJson(e), at: this.d.now().toISOString() } });
+    }
+    await this.updateStep(tx, step, { status: "succeeded", result: { credited: true }, nextCheckAt: null });
+  }
+
+  /** Done only when HOT's contract on Stellar says the withdrawal was paid. */
+  private async waitPayout(tx: Db, flow: FlowRow, step: StepRow): Promise<void> {
+    const nearTx = ((await this.before(tx, step, "intent_sign"))?.result as Obj | null)?.nearTx;
+    if (typeof nearTx !== "string") throw new AppError(500, "flow_corrupt", "wait_payout has no preceding withdrawal");
+    const hot = this.hot();
+    const known = (step.result as Obj | null)?.withdrawalId;
+    const withdrawalId = typeof known === "string" ? known : await hot.withdrawalId(nearTx);
+    if (!withdrawalId) return this.wait(tx, step);
+    if (await hot.isPaid(this.stellar(), withdrawalId))
+      return this.updateStep(tx, step, { status: "succeeded", result: { withdrawalId }, nextCheckAt: null });
+    const held = await hot.requestPayout(flow.address).catch((e) => {
+      if (e instanceof AppError && e.code === "provider_rejected") return e.message; // nothing listed yet, or just paid
+      throw e;
+    });
+    await this.wait(tx, step, { withdrawalId, ...(held ? { held } : {}) });
   }
 
   private async waitWithdraw(tx: Db, step: StepRow): Promise<void> {

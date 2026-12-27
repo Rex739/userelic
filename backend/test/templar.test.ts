@@ -227,7 +227,7 @@ test("GET /v1/lending/markets shows exact ratios, apr, state and caps", async ()
     maintenanceRatio: "1.07", liquidationRatio: "1.05", borrowAprPct: "8.13",
     availableLiquidity: "1289599991520", minBorrow: "10000000",
     oracle: { accountId: "lst.oracle.tmplr.near", kind: "lst" }, state: "unverified",
-    collateralBridge: null, borrowBridge: { withdrawFee: "0", minDeposit: "100000", minWithdraw: "1" },
+    borrowingOpen: true, collateralBridge: { via: "hot", withdrawFee: "0", minDeposit: "1", minWithdraw: "1" }, borrowBridge: { via: "templar", withdrawFee: "0", minDeposit: "100000", minWithdraw: "1" },
   });
   const x = markets.find((y: any) => y.marketId === "ixlm-ixlmusdc-1.v1.tmplr.near");
   assert.equal(x.collateralAssetId, null); // unmapped collateral
@@ -392,7 +392,8 @@ test("createClients wires Templar (and its price/borrow/positions sources) only 
   assert.ok(m.templar && m.prices && m.borrow && m.positions);
   const noKey = createClients({ ...cfg, templarApiKey: undefined }, fakeFetch({}), db);
   assert.ok(noKey.templar && noKey.prices);
-  assert.ok(!noKey.borrow && !noKey.positions); // both would promise something only a key can deliver
+  assert.equal(noKey.borrow, undefined); // would promise something only a key can deliver
+  assert.deepEqual([m.positions!.providers, noKey.positions!.providers], [["templar", "xoxno"], ["xoxno"]]);
 });
 
 test("ASSET_TABLE maps USTRY, CETES and deJTRSY to their Templar ids with registry decimals", async () => {

@@ -30,7 +30,7 @@ Interactive documentation (Swagger UI) is at `/docs`, live at https://api.userel
 | `SOROBAN_RPC_URL`, `HORIZON_URL` | no | default to the public endpoints for the network |
 | `SOROSWAP_API_KEY`, `SOROSWAP_BASE_URL` | no | Soroswap quotes/builds; default base `https://api.soroswap.finance` |
 | `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). The key needs the `relay:submit` and `relay:read` scopes. On mainnet without a key, markets and prices still work, because Templar serves them without one; every route that opens an account or moves money returns 503 `provider_not_configured`. Default base `https://api.templarfi.org/v1` |
-| `NEAR_RPC_URL` | no | NEAR RPC, used only for a recent block hash when creating a universal account. Default `https://rpc.mainnet.near.org` |
+| `NEAR_RPC_URL` | no | NEAR RPC: a recent block hash when creating a universal account, and reads that follow a HOT withdrawal. Default `https://rpc.mainnet.near.org` |
 | `PRIVY_APP_ID`, `PRIVY_APP_SECRET` | no (both or neither) | Privy login and wallet creation; use the same app id as the frontend. Without them `/v1/me` routes return 503 `provider_not_configured`. The secret is server-only |
 | `FUNDER_SECRET_KEY` | no | Secret key (`S...`) of the platform account that opens new users' accounts; see [Account funding](#account-funding). Use a dedicated account |
 | `ACCOUNT_FUNDING_XLM` | no | starting balance per new account, default `2.5` (1 to 10) |
@@ -40,6 +40,7 @@ Interactive documentation (Swagger UI) is at `/docs`, live at https://api.userel
 | `BLEND_POOLS` | no | comma-separated Blend v2 pool contract ids to inspect for RWA collateral (discovery only) |
 | `CORS_ORIGINS` | no | comma-separated browser origins allowed to call the API, e.g. `https://app.example.com,http://localhost:3000`. Unset = any origin (the API uses no cookies); empty = none |
 | `DB_POOL_MAX` | no | Postgres pool size, default `20`. A flow sign/refresh holds one connection (and the flow's row lock) while it talks to the network, so keep this above the expected concurrent flow requests plus the worker |
+| `XOXNO_MAX_DEPOSIT_USD` | no | most collateral one wallet may put in XOXNO through us, whole dollars, default `500`. `0` stops new deposits and loans; repaying and withdrawing keep working. See [XOXNO](#xoxno) |
 | `VIEW_ONLY_ADDRESS` | no | account (`G...`) shown to every signed-in user while everything that moves money is refused; see [View-only mode](#view-only-mode) |
 | `TRUST_PROXY` | no | `true`/`1` when behind a reverse proxy, so per-IP rate limits use `X-Forwarded-For`. Default off; leave off when exposed directly, or clients can spoof their IP |
 
@@ -50,7 +51,7 @@ universal account derived from a `G...` key is the same on either network. So Te
 wired only when `NETWORK=mainnet`. On testnet:
 
 - `GET /v1/lending/markets`, `POST /v1/lending/account|deposit|borrow|repay|withdraw` and
-  `POST /v1/flows/:id/refresh|sign` return 400 `network_unsupported` ("Templar lending is mainnet-only").
+  `POST /v1/flows/:id/refresh|sign` return 400 `network_unsupported` ("lending is mainnet-only").
 - `GET /v1/portfolio/:address` returns `lendingPositions: []` with `positionsStatus: "unsupported_network"`.
 - Swaps, assets, portfolio balances and transactions work as usual against testnet.
 
@@ -131,7 +132,7 @@ the endpoint cannot be used to amplify load on providers. `reachable` is `null` 
 | `POST /v1/swap/quote` | buy or sell quote |
 | `POST /v1/swap/build` | unsigned XDR(s) for a quote |
 | `POST /v1/swap/submit` | submit a signed XDR, wait for confirmation |
-| `GET /v1/lending/markets` | Templar and Blend markets; `borrowingOpen` is false without a Templar key and in view-only mode |
+| `GET /v1/lending/markets` | XOXNO, Templar and Blend markets. `borrowingOpen` per market: Templar needs a key, and nothing is open in view-only mode |
 | `POST /v1/lending/account` | derive or create the user's Templar universal account |
 | `POST /v1/lending/deposit`, `/borrow`, `/repay`, `/withdraw` | start a lending flow; returns the first thing to sign |
 | `POST /v1/flows/:id/sign` | post the signature for the flow's current step |
@@ -242,9 +243,10 @@ buy. `GET /v1/me` shows it (`setupFee.status`: `none`, `due`, `paid`) so the fro
 - A token balance that cannot be read is listed with `amount: null`, `balanceStatus: "unavailable"`, left out of
   `valuation.items` and the total, and named in `excludedFromTotal`. A failed read is never shown as zero.
 - `positionsStatus`: `ok` (`lendingPositions` is the full list), `unavailable` (the source failed; `lendingPositions`
-  is `null` — debt is unknown, never shown as empty — and `positionsError.code` says why), `not_configured` (mainnet
-  without a Templar key; `null`), `unsupported_network` (testnet; `[]`).
-- Each lending position also has `collateralValue`, `debtValue`, `ltvPct` (debt as a percentage of collateral value,
+  is `null` — debt is unknown, never shown as empty — and `positionsError.code` says why), `not_configured` (no lender
+  is set up; `null`), `unsupported_network` (testnet; `[]`).
+- `positionsFrom` names the lenders read: `xoxno`, and `templar` with a key. If any of them fails, the list is `null`.
+- Each lending position has its lender in `provider`, and `collateralValue`, `debtValue`, `ltvPct` (debt as a percentage of collateral value,
   rounded up) and `valuationStatus`. Values use NAV or oracle prices, never DEX quotes.
 - `netWorth` is wallet + collateral - debt. `netUsd` is `null` unless every position was read and has a fresh price;
   `complete` is also `false` when a wallet holding has no fresh price.
@@ -267,6 +269,22 @@ network. `GET /v1/flows/:id` never regenerates an expired message (it is returne
 
 Loan actions and flow changes for a wallet created by our sign-up need its owner's login (`Authorization: Bearer`), so
 nobody can start an action that the app would then offer to the owner. Outside wallets are identified by address only.
+
+### XOXNO
+
+[XOXNO Lending](https://github.com/XOXNO/rs-lending-xlm) runs on Stellar, so it needs no key, bridge or lending account:
+each action is one contract call the user signs (`src/providers/xoxno.ts`, `src/flows/xoxno.ts`). We offer USDC loans
+against USTRY and CETES. `marketId` is `xoxno:<collateral contract>`.
+
+- Each collateral asset gets its own XOXNO account, opened by the first deposit, so loans never share collateral. A wallet
+  with any other XOXNO position is refused, and its portfolio shows `unavailable`, rather than hiding a debt.
+- Limits, checked before signing: `XOXNO_MAX_DEPOSIT_USD` per wallet over all XOXNO markets, our 50% loan-to-value (XOXNO
+  itself allows 60%), its minimum collateral (about $8.34) and the USDC it has left to lend.
+- Risks to show users: XOXNO is new and small, and one key can change it with about a minute's notice (read on
+  2026-12-27). That is why the limit exists.
+- A first deposit costs 0.26 to 0.48 XLM in network fees. A new account's 2.5 XLM leaves 0.5 once it holds USDC and one
+  other asset, so raise `ACCOUNT_FUNDING_XLM` before opening this to users.
+- The public Stellar RPC limits requests; a portfolio read makes several. Set `SOROBAN_RPC_URL` to a paid one in production.
 
 ### Recovery
 
@@ -315,21 +333,25 @@ quotes; the server stores each one in the `quotes` table.
 
 1. New collateral. The Templar asset table maps deJAAA, deJTRSY, USTRY, CETES and USDC (ids from Templar's public
    `Templar-Protocol/contracts` repo, `docs/src/risk-parameters.md`, cited in `src/providers/templar.ts`).
-   - **USTRY and CETES** (classic assets) cannot take new collateral either: on 2026-12-26 Templar's deposit bridge listed
-     only XLM and USDC on Stellar, and its account holds no trustline for them. Deposits of an unlisted asset are refused
-     with 400 `deposit_unsupported`, and markets show it as `collateralBridge: null`. They work without a code change if
-     the bridge lists them; otherwise they need the HOT bridge, which mints these markets' collateral tokens.
-   - **deJAAA and deJTRSY** (Soroban tokens) cannot: deposits are refused with 400 `deposit_unsupported`, because a
-     Soroban transaction cannot carry the memo the bridge needs to attribute the deposit. Their markets still work for
-     borrow/repay/withdraw against collateral already in the user's Templar account (deposited by other means).
-     Pending a memo-equivalent from Templar/HOT.
+   - Templar's own bridge lists only XLM and USDC on Stellar, so the collateral assets go through the HOT bridge
+     (`src/providers/hot.ts`). `TemplarClient.bridgeTokens` picks the bridge per asset; markets show it as
+     `collateralBridge.via`.
+   - In: the user signs one call to HOT's Stellar contract, valid for about a minute because the contract refuses old
+     deposits. HOT then credits the lending account.
+   - Out: the user signs a message that HOT carries out, then HOT pays on Stellar. The first time, one more signature
+     allows their Stellar key to do this. A withdrawal counts as done only when HOT's contract on Stellar says so.
+   - HOT pays the NEAR fees and charges nothing; the user pays Stellar's network fee (about 0.03 XLM) for a deposit.
    - Any other Templar market (e.g. XLM, BTC collateral) has unmapped collateral (`collateralAssetId: null`) and
      cannot be used through this API.
-   - No bridge deposit or withdrawal has been run live.
+   - No bridge deposit or withdrawal of ours has been run live. HOT's formats were checked against real mainnet
+     transactions and by simulation.
 2. Checked against live mainnet on 2026-12-18 (reads only): registry contracts, Templar `/markets` and `/prices`, Blend
    discovery. Still unverified live: Soroswap quotes and swaps, and every Templar call that needs a key (accounts,
    positions, bridge, prepare, relayer).
 3. Blend cannot be borrowed from. The one known pool with RWA collateral and USDC (Etherfuse,
    `CDMAVJPFXPADND3YRL4BSM3AKZWCTFMX27GLLXCML3PD62HEQS5FPVAI`) is frozen by its admin, so its contract rejects borrows and
    new collateral. Such pools are listed with `state: "disabled"` and `unavailableReason`.
-4. Routes stay `unverified` until the round-trip script records evidence hashes.
+4. XOXNO has not been used with real money by us. On 2026-12-27 deposits of USTRY and CETES and a USDC borrow built by
+   this code were accepted in simulation on mainnet. Repayment and withdrawal reached the contract but were not completed,
+   for want of a suitable account.
+5. Routes stay `unverified` until the round-trip script records evidence hashes.

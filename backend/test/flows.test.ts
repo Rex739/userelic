@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { Keypair, Networks, Transaction, TransactionBuilder, nativeToScVal } from "@stellar/stellar-sdk";
+import { Keypair, Networks, SorobanDataBuilder, Transaction, TransactionBuilder, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import { and, eq } from "drizzle-orm";
 import type { Config } from "../src/config.ts";
 import type { Db } from "../src/db/client.ts";
@@ -11,6 +11,7 @@ import type { PrivyClient } from "../src/providers/privy.ts";
 import { FlowEngine, openFlowViews } from "../src/flows/engine.ts";
 import * as engineModule from "../src/flows/engine.ts";
 import { startWorker } from "../src/flows/worker.ts";
+import { HOT_CONTRACT, depositReceiver } from "../src/providers/hot.ts";
 import { ASSET_TABLE, TemplarClient } from "../src/providers/templar.ts";
 import { sacAddress } from "../src/stellar/assets.ts";
 import { StellarClient } from "../src/stellar/client.ts";
@@ -32,8 +33,8 @@ const USDC_T = "nep245:v2_1.omni.hot.tg:1100_111bzQBB65GxAPAVoxqmMcgYo5oS3txhqs1
 const E18 = 10n ** 18n;
 const COLLATERAL = (100n * E18).toString(); // 100 deJAAA ~ 102.34 USD at the fixture price
 
-// deJAAA is a Soroban token, and a Soroban transaction cannot carry the bridge memo, so collateral deposits are
-// exercised with a classic asset: USTRY (classic, 7 decimals), mapped in ASSET_TABLE.
+// Deposits through Templar's bridge need a classic asset, so they are exercised with USTRY (classic, 7 decimals). Assets
+// that bridge does not list, deJAAA here, go through HOT's.
 const USTRY_ID = `stellar:${sacAddress("USTRY", "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "mainnet")}`;
 const USTRY_T = ASSET_TABLE.find((r) => r.registryId === USTRY_ID)!.templarId;
 const CMARKET = "iustry-ixlmusdc-1.v1.tmplr.near";
@@ -48,12 +49,14 @@ const USTRY_BRIDGE = {
 };
 const idle = (assetId: string, balance: string | null) => ({ assetId, custody: "intents", balance, balanceUsd: 0, unavailable: balance === null });
 
+const HOT = "https://mpc.hex-api.app";
+const DEJAAA = ASSET_TABLE[0]!;
 const nearTx = (description: string, receiverId = "v2_1.omni.hot.tg") => ({
   chain: "near", description, receiverId,
   actions: [{ type: "FunctionCall", methodName: "mt_transfer_call", args: { receiver_id: MARKET, amount: "1" }, gas: "100000000000000", deposit: "1" }],
 });
 
-type Handler = (req: Request) => Response | object;
+type Handler = (req: Request) => Response | object | Promise<Response | object>;
 
 /** Fake Templar + Horizon + Stellar RPC + NEAR RPC with mutable state; RPC is dispatched by JSON-RPC method. */
 async function world(o: { exists?: boolean; db?: Db; privy?: PrivyClient; stellarOpts?: { pollIntervalMs?: number; pollCapMs?: number } } = {}) {
@@ -76,11 +79,16 @@ async function world(o: { exists?: boolean; db?: Db; privy?: PrivyClient; stella
       bridgeFee: "100000", bridgeFeeFormatted: "0.01", serviceFeeBps: 0, serviceFee: "0", serviceFeeFormatted: "0",
       partnerFeeBps: 0, partnerFee: "0", amountAfterFees: "1", transactions: [nearTx("Withdraw to Stellar", "intents.near")],
     })) as Handler,
+    hot: { credited: false, hasKey: false, settled: false, refusal: undefined as string | undefined, paid: false },
     rpc: {
-      simulateTransaction: () => ({ latestLedger: 1, results: [{ auth: [], xdr: nativeToScVal(0n, { type: "i128" }).toXDR("base64") }] }),
+      simulateTransaction: (call?: any) => call?.functionName === "deposit" ? {
+        latestLedger: 1, minResourceFee: "299124", transactionData: new SorobanDataBuilder().build().toXDR("base64"),
+        results: [{ auth: [], xdr: nativeToScVal(0n, { type: "u128" }).toXDR("base64") }],
+      } : call?.functionName === "is_executed" ? { latestLedger: 1, results: [{ auth: [], xdr: nativeToScVal(s.hot.paid).toXDR("base64") }] }
+        : call?.functionName === "balance" ? { latestLedger: 1, results: [{ auth: [], xdr: nativeToScVal(BigInt(COLLATERAL), { type: "i128" }).toXDR("base64") }] } : ({ latestLedger: 1, results: [{ auth: [], xdr: nativeToScVal(0n, { type: "i128" }).toXDR("base64") }] }),
       sendTransaction: () => ({ status: "PENDING", hash: "h" }),
       getTransaction: () => ({ status: "SUCCESS", ledger: 7 }),
-    } as Record<string, () => object>,
+    } as Record<string, (call?: any) => object>,
   };
   const prep = (r: Request) => s.prepare(r);
   const routes: Record<string, Handler> = {
@@ -106,17 +114,37 @@ async function world(o: { exists?: boolean; db?: Db; privy?: PrivyClient; stella
         .map((p: object) => ({ ...p, timestamp: s.pricesAt() })),
     }),
     [`GET ${B}/accounts/${ACCT}/positions`]: () => ({ data: s.positions }),
-    [`GET ${HZ}/accounts/${G}`]: () => ({ ...hz("account"), id: G, sequence: "100" }),
-    [`POST ${NEAR}/`]: () => ({ result: { header: { hash: base58Encode(Buffer.alloc(32, ++blockN)) } } }),
+    [`GET ${HZ}/accounts/${G}`]: () => ({ ...hz("account"), id: G, sequence: "100", balances: [
+      ...hz("account").balances,
+      { asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", balance: "100.0000000", is_authorized: true },
+      { asset_type: "credit_alphanum12", asset_code: "USTRY", asset_issuer: "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", balance: "100.0000000", is_authorized: true },
+    ] }),
+    [`POST ${NEAR}/`]: async (r) => {
+      const { method } = await r.clone().json();
+      if (method === "query") return { result: { result: [...Buffer.from(String(s.hot.hasKey))] } };
+      if (method === "EXPERIMENTAL_tx_status") return { result: { receipts_outcome: [{ outcome: { logs: ['EVENT_JSON:{"memo":"withdraw"}', 'EVENT_JSON:{"memo":"1796825211000001883865"}'] } }] } };
+      return { result: { header: { hash: base58Encode(Buffer.alloc(32, ++blockN)) } } };
+    },
+    [`POST ${HOT}/relay/deposit`]: () => s.hot.credited ? { status: "credited" } : Response.json({ detail: "Tx is not found" }, { status: 404 }),
+    [`POST ${HOT}/relay/withdraw`]: () => ({ id: "job", status: "queued" }),
+    [`POST ${HOT}/intents/solver`]: async (r) => {
+      if ((await r.clone().json()).method === "get_status")
+        return { result: s.hot.settled ? { status: "SETTLED", data: { hash: "neartx" } } : { status: "NOT_FOUND_OR_NOT_VALID" } };
+      if (s.hot.refusal) return { result: { status: "FAILED", reason: s.hot.refusal } };
+      s.hot.settled = true;
+      return { result: { status: "OK" } };
+    },
   };
   const inner = fakeFetch(routes);
   const rpcCalls: string[] = [];
   const ff = Object.assign((async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url === RPC || url === `${RPC}/`) {
-      const method = JSON.parse(String(init!.body)).method as string;
+      const { method, params } = JSON.parse(String(init!.body));
       rpcCalls.push(method);
-      return Response.json({ jsonrpc: "2.0", id: 1, result: s.rpc[method]!() });
+      const op: any = method === "simulateTransaction" ? (TransactionBuilder.fromXDR(params.transaction, Networks.PUBLIC) as Transaction).operations[0] : undefined;
+      const call = op && { functionName: String(op.func.invokeContract.functionName) };
+      return Response.json({ jsonrpc: "2.0", id: 1, result: s.rpc[method]!(call) });
     }
     return inner(input, init);
   }) as typeof fetch, { calls: inner.calls, unmatched: inner.unmatched });
@@ -182,17 +210,108 @@ test("borrow with collateral: stellar_tx, wait_deposit, prepare, prepare, wait_w
   assert.deepEqual(w.inner.unmatched, []);
 });
 
-test("a Soroban-token collateral deposit is refused up front with 400 deposit_unsupported (no memo possible)", async () => {
+const hotCalls = (w: World, path: string) => w.inner.calls.filter((r) => r.url === `${HOT}${path}`);
+const signTx = (w: World, v: any) => w.post(`/v1/flows/${v.id}/sign`, { signedXdr: w.signXdr(current(v).signing.xdr) });
+
+test("collateral Templar's bridge does not list goes to HOT's contract, for the user's own lending account", async () => {
   const w = await world();
-  for (const [url, body] of [
-    ["/v1/lending/borrow", { address: w.G, marketId: MARKET, collateralAmount: COLLATERAL, borrowAmount: "100000000" }],
-    ["/v1/lending/deposit", { address: w.G, marketId: MARKET, amount: COLLATERAL }],
-  ] as const) {
-    const res = await w.post(url, body);
-    assert.equal(res.statusCode, 400, res.body);
-    assert.equal(res.json().error.code, "deposit_unsupported");
-  }
-  assert.deepEqual(await openFlowViews(w.db, w.G), []);
+  const started = await w.post("/v1/lending/deposit", { address: w.G, marketId: MARKET, amount: COLLATERAL });
+  assert.equal(started.statusCode, 200, started.body);
+  let f = started.json();
+  assert.deepEqual(f.steps.map((x: any) => x.kind), ["stellar_tx", "wait_deposit", "prepare"]);
+  const tx = TransactionBuilder.fromXDR(current(f).signing.xdr, Networks.PUBLIC) as Transaction;
+  const call = (tx.operations[0] as any).func.invokeContract;
+  const args = call.args.map(scValToNative);
+  assert.deepEqual([String(call.functionName), args[0], args[1], `stellar:${args[2]}`], ["deposit", w.G, BigInt(COLLATERAL), DEJAAA.registryId]);
+  assert.deepEqual(Buffer.from(args[3]), depositReceiver(ACCT));
+  // The contract accepts a deposit for about two minutes after its timestamp.
+  const dated = Number(args[4] / 10n ** 12n);
+  assert.ok(dated < T0 / 1000 && Number(tx.timeBounds!.maxTime) - dated <= 120);
+  assert.ok(Date.parse(current(f).signing.expiresAt) < Number(tx.timeBounds!.maxTime) * 1000);
+
+  f = (await signTx(w, f)).json();
+  assert.deepEqual([current(f).kind, current(f).status], ["wait_deposit", "pending"]); // HOT cannot see it yet: keep asking
+  w.s.hot.credited = true;
+  w.clock.ms += 60_000;
+  f = (await w.get(`/v1/flows/${f.id}`)).json();
+  assert.deepEqual([current(f).kind, current(f).status], ["ua_sign", "awaiting_signature"]);
+  const asked = await hotCalls(w, "/relay/deposit").at(-1)!.clone().json();
+  assert.deepEqual([asked.tx, asked.chain, asked.intent_account], [Buffer.from(tx.hash()).toString("hex"), 1100, ACCT]);
+  assert.deepEqual(w.inner.unmatched, []);
+});
+
+test("the HOT receiver matches real deposits to Templar accounts", () => {
+  // Stellar transactions 58d9a350... (2026-12-26) and 45e77300... (2026-12-17)
+  assert.equal(base58Encode(depositReceiver("0e0a1ddbbc58.user0.tmplr.near")), "CSY912bcKHVwZxNJS63BP5RbZtYxt8N7aJHprQiGsbgP");
+  assert.equal(depositReceiver("948dac9aa4d1.user0.tmplr.near").toString("hex"), "d6cdb8795e6092bcfc587b627e19c5fd119e1db2f60f42ebc5481309b4bd52e1");
+});
+
+test("a HOT deposit left unsigned too long is replaced, and one of more than the user holds is refused", async () => {
+  const w = await world();
+  const f = (await w.post("/v1/lending/deposit", { address: w.G, marketId: MARKET, amount: COLLATERAL })).json();
+  w.clock.ms += 80_000;
+  assert.equal((await signTx(w, f)).json().error.code, "signature_expired");
+  const again = (await w.post(`/v1/flows/${f.id}/refresh`, {})).json();
+  assert.notEqual(current(again).signing.xdr, current(f).signing.xdr);
+  const more = (await w.post("/v1/lending/deposit", { address: w.G, marketId: MARKET, amount: `${COLLATERAL}0` })).json();
+  assert.deepEqual([more.status, more.steps[0].error.code], ["failed", "insufficient_balance"]);
+});
+
+/** Returns idle deJAAA; the user has signed everything up to the withdrawal message. */
+async function startHotReturn(w: World) {
+  w.s.idle = [idle(DEJAAA.templarId, COLLATERAL)];
+  const res = await w.post("/v1/lending/return", { address: w.G, assetId: DEJAAA.registryId });
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json();
+}
+
+test("money goes back through HOT: allow the key once, sign the withdrawal, and wait until Stellar shows it paid", async () => {
+  const w = await world();
+  let f = await startHotReturn(w);
+  assert.deepEqual(f.steps.map((x: any) => x.kind), ["prepare", "ua_sign", "intent_sign", "wait_payout"]);
+  assert.match(Buffer.from(JSON.parse(current(f).signing.message).payload[0].actions[0].FunctionCall.arguments, "base64").toString(), /"public_key":"ed25519:/);
+  f = (await signCurrent(w, f)).json();
+  assert.equal(current(f).kind, "intent_sign");
+  const message = current(f).signing.message;
+  const { signer_id, verifying_contract, intents } = JSON.parse(message);
+  assert.deepEqual([signer_id, verifying_contract, intents.length], [ACCT, "intents.near", 1]);
+  assert.deepEqual([intents[0].intent, intents[0].amounts, `nep245:${intents[0].token}:${intents[0].token_ids[0]}`], ["mt_withdraw", [COLLATERAL], DEJAAA.templarId]);
+  assert.equal((await w.post(`/v1/flows/${f.id}/sign`, { signature: w.sep53("something else") })).json().error.code, "invalid_signature");
+
+  f = (await signCurrent(w, f)).json();
+  const sent = await hotCalls(w, "/intents/solver").map((r) => r.clone()).at(-2)!.json();
+  assert.deepEqual([sent.method, sent.params[0].signed_datas[0].standard, sent.params[0].signed_datas[0].payload], ["publish_intents", "sep53", message]);
+  assert.deepEqual([current(f).kind, current(f).status, f.status], ["wait_payout", "pending", "active"]);
+  assert.equal(hotCalls(w, "/relay/withdraw").length, 1);
+  w.s.hot.paid = true;
+  w.clock.ms += 60_000;
+  f = (await w.get(`/v1/flows/${f.id}`)).json();
+  assert.deepEqual([f.status, f.steps.at(-1).result.withdrawalId], ["succeeded", "1796825211000001883865"]);
+  assert.deepEqual(w.inner.unmatched, []);
+
+  const known = await world();
+  known.s.hot.hasKey = true; // the second time, there is only the withdrawal to sign
+  assert.deepEqual((await startHotReturn(known)).steps.map((x: any) => x.kind), ["prepare", "intent_sign", "wait_payout"]);
+});
+
+test("a withdrawal HOT refuses is retried until its deadline and only then fails", async () => {
+  const w = await world();
+  w.s.hot.hasKey = true;
+  w.s.hot.refusal = "insufficient balance";
+  let f = (await signCurrent(w, await startHotReturn(w))).json();
+  assert.deepEqual([current(f).status, f.status], ["submitted", "active"]);
+  w.clock.ms += 11 * 60_000;
+  f = (await w.get(`/v1/flows/${f.id}`)).json();
+  assert.deepEqual([f.status, f.steps[1].error.code], ["failed", "withdrawal_refused"]);
+});
+
+test("a classic asset is not sent back to an account that does not accept it", async () => {
+  const w = await world();
+  w.s.bridgeTokens = fx("bridge-tokens").tokens;
+  const cetes = ASSET_TABLE[3]!;
+  w.s.idle = [idle(cetes.templarId, "5")];
+  const res = await w.post("/v1/lending/return", { address: w.G, assetId: cetes.registryId });
+  assert.deepEqual([res.statusCode, res.json().error.code], [400, "destination_cannot_receive"]);
 });
 
 test("full borrow: signed deposit lands, bridge credit is matched, prepare expands into ua_sign steps with the right body", async () => {
@@ -713,7 +832,7 @@ test("lending POST routes and flow refresh are rate-limited per IP (5/min): the 
 test("wait_withdraw fails when its prepare returned no transaction, instead of borrowing an earlier hash", async () => {
   const w = await world();
   w.s.withdraw = () => ({ bridgeFee: "0", serviceFee: "0", amountAfterFees: "0", transactions: [] });
-  const v = await startWithdraw(w);
+  const v = (await w.post("/v1/lending/withdraw", { address: w.G, marketId: CMARKET, amount: CCOLL })).json();
   const f = (await signCurrent(w, v)).json();
   assert.equal(f.status, "failed");
   const last = f.steps[f.steps.length - 1];
@@ -764,16 +883,12 @@ test("PoW-heavy routes share one 5/min budget per IP: 3 account + 3 deposit -> t
 
 // ---- recovery: money left in the lending account ----
 
-test("an asset the bridge does not list, or too little of one, is refused before anything is created", async () => {
+test("less than the bridge's minimum is refused before anything is created", async () => {
   const w = await world();
   const borrow = (collateralAmount: string) => w.post("/v1/lending/borrow", { address: w.G, marketId: CMARKET, collateralAmount, borrowAmount: "10000000" });
   const small = await borrow("99999");
   assert.deepEqual([small.statusCode, small.json().error.code], [400, "below_bridge_minimum"]);
-  const other = await world();
-  other.s.bridgeTokens = fx("bridge-tokens").tokens;
-  const res = await other.post("/v1/lending/borrow", { address: other.G, marketId: CMARKET, collateralAmount: CCOLL, borrowAmount: "10000000" });
-  assert.deepEqual([res.statusCode, res.json().error.code], [400, "deposit_unsupported"]);
-  assert.deepEqual(await openFlowViews(other.db, other.G), []);
+  assert.deepEqual(await openFlowViews(w.db, w.G), []);
 });
 
 test("cancel stops a flow that waits for a signature, after which nothing can be signed", async () => {

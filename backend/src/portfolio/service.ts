@@ -14,6 +14,7 @@ import type { FlowView } from "../flows/engine.ts";
 import type { PriceSource, Valuation, ValuationStatus } from "../valuation/service.ts";
 
 export interface LendingPositionView {
+  provider?: string; // the lender
   marketId: string;
   collateralAssetId: string;
   collateral: { amount: string; decimals: number }; // decimal-integer base units
@@ -41,6 +42,8 @@ export interface NetWorthView {
 }
 export interface PositionsSource {
   positions(stellarAddress: string): Promise<LendingPositionView[]>;
+  /** The lenders it reads. */
+  providers?: string[];
   /** Money in the lending account that is in no market. */
   idle?(stellarAddress: string): Promise<{ assetId: string; amount: string; decimals: number }[]>;
 }
@@ -69,6 +72,8 @@ export interface PortfolioView {
   holdings: HoldingView[];
   lendingPositions: ValuedPositionView[] | null;
   positionsStatus: PositionsStatus;
+  /** Lenders `lendingPositions` covers. */
+  positionsFrom: string[];
   positionsError?: { code: string; message: string };
   openFlows: FlowView[];
   /** Left in the lending account by an unfinished or failed action. Null when it could not be read. Not in netWorth. */
@@ -166,7 +171,7 @@ export class PortfolioService {
     const [{ lendingPositions, ...positions }, idleFunds] = await Promise.all([this.positions(address), this.idle(address, valuer)]);
     const valued = lendingPositions && await valuePositions(valuer, lendingPositions);
     return {
-      address, network: this.d.config.network, holdings, lendingPositions: valued, ...positions,
+      address, network: this.d.config.network, holdings, lendingPositions: valued, ...positions, positionsFrom: this.d.positions?.providers ?? [],
       openFlows: await openFlowViews(db, address, this.d.now()), idleFunds, valuation, netWorth: netWorth(valuation, valued),
     };
   }

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
-  Account, Address, Asset, Contract, Keypair, Networks, StrKey, TransactionBuilder, scValToBigInt, xdr,
+  Account, Address, Asset, Contract, Keypair, Networks, StrKey, TransactionBuilder, rpc, scValToBigInt, xdr,
 } from "@stellar/stellar-sdk";
+import type { Transaction } from "@stellar/stellar-sdk";
 import type { Config, Network } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { transactions } from "../db/schema.ts";
@@ -25,6 +26,10 @@ export interface StellarAccount {
   balances: StellarBalance[];
   subentries: number;
   sequence: string;
+  /** Ledger of the account's last transaction. */
+  sequenceLedger: number;
+  /** Stroops free for fees: the XLM balance less what the network keeps locked. */
+  spendableXlm: bigint;
   /** The account asks senders for a memo (SEP-29), as exchanges do. */
   memoRequired: boolean;
 }
@@ -56,6 +61,15 @@ const SIM_SOURCE = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7));
 
 const snake = (s: string) => s.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const HALF_RESERVE = 5_000_000n;
+/** The network locks half an XLM per entry: two for the account itself, one for each it holds or sponsors. */
+function spendable(a: any): bigint {
+  const xlm = (a.balances ?? []).find((b: any) => b.asset_type === "native");
+  const entries = 2 + Number(a.subentry_count ?? 0) + Number(a.num_sponsoring ?? 0) - Number(a.num_sponsored ?? 0);
+  const free = toUnits(xlm?.balance ?? "0", 7) - toUnits(xlm?.selling_liabilities ?? "0", 7) - HALF_RESERVE * BigInt(entries);
+  return free > 0n ? free : 0n;
+}
 
 function describeResult(resultXdr: unknown): { resultCode?: string; opCode?: string } {
   if (typeof resultXdr !== "string" || !resultXdr) return {};
@@ -101,7 +115,7 @@ export class StellarClient {
 
   async getAccount(address: string): Promise<StellarAccount> {
     const a = await this.horizonAccount(address);
-    if (!a) return { exists: false, balances: [], subentries: 0, sequence: "0", memoRequired: false };
+    if (!a) return { exists: false, balances: [], subentries: 0, sequence: "0", sequenceLedger: 0, spendableXlm: 0n, memoRequired: false };
     const balances: StellarBalance[] = (a.balances ?? [])
       .filter((b: any) => b.asset_type !== "liquidity_pool_shares")
       .map((b: any): StellarBalance => {
@@ -116,7 +130,7 @@ export class StellarClient {
           authorized: b.is_authorized === true,
         };
       });
-    return { exists: true, balances, subentries: Number(a.subentry_count ?? 0), sequence: String(a.sequence),
+    return { exists: true, balances, subentries: Number(a.subentry_count ?? 0), sequence: String(a.sequence), sequenceLedger: Number(a.sequence_ledger ?? 0), spendableXlm: spendable(a),
       memoRequired: a.data?.["config.memo_required"] === "MQ==" };
   }
 
@@ -172,6 +186,18 @@ export class StellarClient {
     if (res?.error || !res?.results?.[0]?.xdr)
       throw new AppError(502, "provider_rejected", `${method} simulation failed`, { provider: "stellar-rpc", error: res?.error });
     return xdr.ScVal.fromXDR(res.results[0].xdr, "base64");
+  }
+
+  /** A contract call for `address` to sign, with the network fee worked out by simulation at `minLedger` or later. */
+  async buildContractCall(c: { address: string; sequence: string; contractId: string; method: string; args: xdr.ScVal[]; maxTime: number; minLedger?: number }): Promise<Transaction> {
+    const tx = new TransactionBuilder(new Account(c.address, c.sequence), {
+      fee: "1000", networkPassphrase: PASSPHRASE[this.config.network], timebounds: { minTime: 0, maxTime: c.maxTime },
+    }).addOperation(new Contract(c.contractId).call(c.method, ...c.args)).build();
+    const res = await this.rpc("simulateTransaction", { transaction: tx.toXDR() });
+    if (Number(res?.latestLedger ?? 0) < (c.minLedger ?? 0)) throw providerUnavailable("stellar-rpc");
+    if (res?.error || !res?.transactionData)
+      throw new AppError(502, "provider_rejected", `${c.method} simulation failed`, { provider: "stellar-rpc", error: res?.error });
+    return rpc.assembleTransaction(tx, res).build();
   }
 
   async getTokenBalance(contractId: string, address: string): Promise<bigint> {
