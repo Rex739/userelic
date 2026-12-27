@@ -10,7 +10,7 @@ import { transactions } from "../db/schema.ts";
 import { AppError, badRequest, notFound, providerUnavailable } from "../errors.ts";
 import { fetchJson } from "../http.ts";
 import type { FetchLike } from "../http.ts";
-import { toUnits } from "../amounts.ts";
+import { fromUnits, toUnits } from "../amounts.ts";
 import { sacAddress } from "./assets.ts";
 
 export interface StellarBalance {
@@ -134,18 +134,28 @@ export class StellarClient {
       memoRequired: a.data?.["config.memo_required"] === "MQ==" };
   }
 
-  /** What one whole unit of a classic asset buys of another on Stellar's own exchange right now, in base units. */
-  async unitRate(from: { code: string; issuer: string }, to: { code: string; issuer: string }): Promise<bigint> {
+  /** The most `amount` of one classic asset buys of another on Stellar's own exchange right now. undefined = no route. */
+  async bestPath(from: Asset, to: Asset, amount: bigint): Promise<{ receive: bigint; path: Asset[] } | undefined> {
     const query = new URLSearchParams({
-      source_asset_type: from.code.length > 4 ? "credit_alphanum12" : "credit_alphanum4",
-      source_asset_code: from.code, source_asset_issuer: from.issuer, source_amount: "1",
-      destination_assets: `${to.code}:${to.issuer}`,
+      source_asset_type: from.getAssetType(),
+      ...(from.isNative() ? {} : { source_asset_code: from.getCode(), source_asset_issuer: from.getIssuer()! }),
+      source_amount: fromUnits(amount, 7), destination_assets: `${to.getCode()}:${to.getIssuer()}`,
     });
     const r = await fetchJson(this.fetch, "horizon", `${this.config.horizonUrl}/paths/strict-send?${query}`, undefined, { retries: 1 }) as any;
-    const amounts: bigint[] = (r?._embedded?.records ?? []).map((p: any) => toUnits(String(p.destination_amount), 7));
-    const best = amounts.reduce((a, b) => (b > a ? b : a), 0n);
-    if (best === 0n) throw providerUnavailable("horizon");
+    let best: { receive: bigint; path: Asset[] } | undefined;
+    for (const p of r?._embedded?.records ?? []) {
+      const receive = toUnits(String(p.destination_amount), 7);
+      if (receive > (best?.receive ?? 0n))
+        best = { receive, path: (p.path ?? []).map((x: any) => x.asset_type === "native" ? Asset.native() : new Asset(x.asset_code, x.asset_issuer)) };
+    }
     return best;
+  }
+
+  /** What one whole unit of a classic asset buys of another, in base units. */
+  async unitRate(from: { code: string; issuer: string }, to: { code: string; issuer: string }): Promise<bigint> {
+    const best = await this.bestPath(new Asset(from.code, from.issuer), new Asset(to.code, to.issuer), toUnits("1", 7));
+    if (!best) throw providerUnavailable("horizon");
+    return best.receive;
   }
 
   /** One page of an account's payment operations as Horizon returns them, newest first. */

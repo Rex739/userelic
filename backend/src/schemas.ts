@@ -55,6 +55,10 @@ export const UsdcSetupResponse = open({
   ready: Type.Boolean(),
   signing: SigningRequests,
 });
+export const WalletSetupResponse = open({
+  usdcReady: Type.Boolean(), xlmBalance: Type.String(), keep: Type.String(), missing: Type.String(), convert: Type.String(),
+  receive: nullable(Type.String()), minReceive: nullable(Type.String()), signing: SigningRequests,
+});
 const TxRecord = open({ id: Type.String(), hash: Type.String(), status: Type.String() });
 export const SubmitResponse = open({ transaction: TxRecord, balances: Type.Optional(Type.Array(open({}))) });
 

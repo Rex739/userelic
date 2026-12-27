@@ -180,7 +180,8 @@ It is safe to repeat: the first call creates the wallet and later calls return t
 401 `unauthorized`. The wallet is owned by the Privy user with no additional signer, so signing happens in the frontend
 through Privy. "One wallet per user" means per Privy account: a person with two Google accounts can have two.
 
-`wallet.status` is `activating` until the account is open on the Stellar network, then `active`; poll `GET /v1/me`.
+`wallet.status` is `activating` (the platform is opening the account) or `unfunded` (the user has to send XLM to it) until
+the account is open on the Stellar network, then `active`; poll `GET /v1/me`.
 Until then building a swap returns 400 `account_not_found`. The other routes still take an address and do not require a
 login.
 
@@ -188,14 +189,29 @@ login.
 
 A Stellar address does not exist until it receives XLM. With `FUNDER_SECRET_KEY` set, the background worker opens each
 signed-up user's account from the platform's own account (up to 20 per transaction, normally within about 15 s). Without
-it, `wallet.status` stays `unfunded`.
+it, users open their own: see [Self-funded wallets](#self-funded-wallets).
 
 - The default 2.5 XLM covers the 1 XLM minimum, 0.5 XLM for each of two trustlines (USDC and one classic asset), and
   0.5 XLM for fees and one more trustline. It is the user's XLM: they can move whatever is above the minimum.
 - `ACCOUNT_FUNDING_DAILY_LIMIT` caps what fake sign-ups can cost; users above it wait. `0` pauses funding.
 - Each user is paid at most once. `users.funding_stroops` records what was paid, for charging it back later.
 - Keep only a few days' worth of XLM in the funder account, and run one server instance per funder key. A low balance,
-  a reached limit or a failed transaction is logged as a warning and retried.
+  a reached limit or a failed transaction is logged as a warning and retried every minute. Until it recovers, waiting
+  users are `unfunded` instead of `activating`, so they can open their own wallet; whoever pays first opens it.
+
+### Self-funded wallets
+
+Used when there is no funder account, or it cannot pay. No platform money is needed. The user sends XLM to `wallet.address`, which opens the account; `GET /v1/me` notices it and
+the status turns `active`. `POST /v1/me/wallet/setup` (bearer token, no body) then returns one `stellar_tx` that turns on
+USDC and converts the spare XLM on Stellar's own exchange. Sign it and send it to `POST /v1/me/wallet/setup/submit` as
+`{ signedXdr }`. The same call converts XLM from later deposits.
+
+- A first deposit is at least 5 XLM; `missing` says how much more is needed. 5 XLM stays in the wallet, or more when it
+  holds many assets, so that 2 XLM is always free for fees.
+- The transaction fails as a whole, converting nothing, when the price falls more than 1% below the one shown.
+- `receive` is `null` when there is no route, or when the amount would move the price more than 3%. USDC can still be
+  turned on then.
+- Users who opened their own account owe no setup fee.
 
 ### USDC setup
 

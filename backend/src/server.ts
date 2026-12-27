@@ -14,13 +14,13 @@ await syncRegistry(db, config.network, { usdcTestnetContract: config.usdcTestnet
 // Templar (lending, prices, positions) is wired on mainnet only; see createClients.
 const clients = createClients(config, fetch, db);
 const now = () => new Date();
-const app = buildApp({ config, db, logger: true, fetch, now, clients });
-const checked = await verifyRegistry(db, clients.stellar!, config.network, (msg, err) => app.log.warn({ err }, msg));
-app.log.info({ verified: checked.verified.length, unreadable: checked.unreadable }, "asset registry checked against the chain");
-const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
 // View-only mode runs no background work: nothing is funded, submitted or retried.
 const funder = config.funderSecretKey && !config.viewOnlyAddress
   ? new AccountFunder(config, config.funderSecretKey, clients.stellar!, now, (msg, detail) => app.log.warn({ detail }, msg)) : undefined;
+const app = buildApp({ config, db, logger: true, fetch, now, clients, funder });
+const checked = await verifyRegistry(db, clients.stellar!, config.network, (msg, err) => app.log.warn({ err }, msg));
+app.log.info({ verified: checked.verified.length, unreadable: checked.unreadable }, "asset registry checked against the chain");
+const engine = new FlowEngine({ config, templar: clients.templar, stellar: clients.stellar, fetch, now });
 if (funder) app.log.info({ funder: funder.address, dailyLimit: config.accountFundingDailyLimit }, "new accounts are funded by the platform");
 const worker = config.viewOnlyAddress ? undefined : startWorker({ db, engine, funder, now, log: (msg, err) => app.log.warn({ err }, msg) });
 app.addHook("onClose", () => worker?.stop());

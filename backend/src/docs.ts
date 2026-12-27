@@ -66,11 +66,16 @@ export const OPERATIONS: Record<string, OperationDoc> = {
 
   "POST /v1/me/wallet": {
     tag: "Wallet", auth: true, summary: "Sign up, or get the wallet",
-    description: "Call after every login. The first call creates the user's one Stellar wallet; later calls return the same one.\n\n`wallet.status`: `activating` (being opened on the network, poll `GET /v1/me`), `active`, `unfunded` (this server does not open accounts) or `view_only`.",
+    description: "Call after every login. The first call creates the user's one Stellar wallet; later calls return the same one.\n\n`wallet.status`: `activating` (being opened on the network, poll `GET /v1/me`), `active`, `unfunded` (waiting for the user to send XLM to `wallet.address`, because the platform does not open accounts or cannot pay for it right now; it turns `active` by itself once the money arrives) or `view_only`.",
   },
   "GET /v1/me": { tag: "Wallet", auth: true, summary: "The signed-in user", description: "404 `user_not_found` before the first `POST /v1/me/wallet`." },
   "POST /v1/me/wallet/usdc": { tag: "Wallet", auth: true, summary: "Prepare the wallet to receive USDC", description: "A Stellar wallet must accept USDC once before it can receive any. Returns `ready: true` when nothing is needed, otherwise a transaction to sign. Call this before showing a deposit address." },
   "POST /v1/me/wallet/usdc/submit": { tag: "Wallet", auth: true, summary: "Submit the signed USDC setup", example: { signedXdr: "AAAAAg…" } },
+  "POST /v1/me/wallet/setup": {
+    tag: "Wallet", auth: true, summary: "Turn a deposit of XLM into a ready wallet",
+    description: "Returns one transaction that turns on USDC, if needed, and converts the XLM the wallet does not need. 409 `wallet_not_active` before the first deposit.\n\nAmounts have 7 decimals. `missing` is XLM still to deposit (a first deposit is at least 5 XLM). `keep` stays in the wallet for network costs. `convert` is spare XLM, `receive` the USDC expected for it and `minReceive` the least accepted; both are `null` when there is no fair price right now. An empty `signing` means there is nothing to sign. The transaction is valid for 5 minutes: sign the one whose amounts you showed.",
+  },
+  "POST /v1/me/wallet/setup/submit": { tag: "Wallet", auth: true, summary: "Submit the signed wallet setup", example: { signedXdr: "AAAAAg…" } },
   "POST /v1/me/wallet/withdraw": {
     tag: "Wallet", auth: true, summary: "Build a withdrawal",
     description: "Returns a transaction to sign. Refused first when the money could not arrive: `destination_not_found`, `destination_cannot_receive`, `memo_required`. deJAAA and deJTRSY are `withdraw_unsupported`: sell them first.",

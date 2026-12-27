@@ -7,10 +7,11 @@ import { users } from "../db/schema.ts";
 import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { setupFeeView } from "../funding/setup-fee.ts";
 import { registry } from "../registry/service.ts";
-import { UsdcSetupResponse, UserResponse, WalletSubmitResponse, WithdrawResponse, responses } from "../schemas.ts";
+import { UsdcSetupResponse, UserResponse, WalletSetupResponse, WalletSubmitResponse, WithdrawResponse, responses } from "../schemas.ts";
 import { classicTx } from "../stellar/classic.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
 import { viewOnlyUser } from "../view-only.ts";
+import { buildWalletSetup, recognizeDeposit, submitWalletSetup } from "../wallet/setup.ts";
 import { buildWithdrawal, submitWithdrawal } from "../wallet/withdraw.ts";
 import type { WithdrawInput } from "../wallet/withdraw.ts";
 
@@ -23,13 +24,17 @@ const WithdrawBody = Type.Object({
 
 export function userRoutes(app: FastifyInstance, deps: Deps) {
   const { viewOnlyAddress } = deps.config;
-  // active: open on the network; activating: the worker will open it shortly; unfunded: no funder key configured.
+  // active: open on the network; activating: the platform will open it shortly; unfunded: waiting for the user's own XLM,
+  // because there is no funder key or the funder cannot pay right now. A payment already sent (fundingHash) is awaited.
   const status = (u: typeof users.$inferSelect) =>
-    u.fundedAt ? "active" : deps.config.funderSecretKey ? "activating" : "unfunded";
-  const view = async (u: typeof users.$inferSelect) => ({
-    userId: u.id, wallet: { id: u.walletId, address: u.address, status: status(u) },
-    setupFee: await setupFeeView(deps.db, deps.config, u), createdAt: u.createdAt.toISOString(),
-  });
+    u.fundedAt ? "active" : u.fundingHash || (deps.config.funderSecretKey && !deps.funder?.stalled) ? "activating" : "unfunded";
+  const view = async (stored: typeof users.$inferSelect) => {
+    const u = await recognizeDeposit(deps.db, deps.clients.stellar, stored, deps.now());
+    return {
+      userId: u.id, wallet: { id: u.walletId, address: u.address, status: status(u) },
+      setupFee: await setupFeeView(deps.db, deps.config, u), createdAt: u.createdAt.toISOString(),
+    };
+  };
 
   const session = async (req: FastifyRequest) => {
     const { privy } = deps.clients;
@@ -97,6 +102,17 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
     if (op?.type !== "changeTrust" || !(op.line instanceof Asset) || !op.line.equals(usdc.asset))
       throw badRequest("unexpected_transaction", "expected the signed USDC setup transaction");
     return { transaction: await stellar.submitSigned(deps.db, { xdr: signedXdr, address: user.address, kind: "change_trust" }) };
+  });
+
+  // First deposit in XLM: turns on USDC and converts what the wallet does not need, in one signature.
+  app.post("/v1/me/wallet/setup", { schema: { response: responses(WalletSetupResponse) } }, async (req) => {
+    const { user, stellar } = await walletOwner(req);
+    return buildWalletSetup(deps.db, deps.config, stellar, user);
+  });
+
+  app.post("/v1/me/wallet/setup/submit", { schema: { body: SubmitBody, response: responses(WalletSubmitResponse) } }, async (req) => {
+    const { user, stellar } = await walletOwner(req);
+    return { transaction: await submitWalletSetup(deps.db, deps.config, stellar, user.address, (req.body as { signedXdr: string }).signedXdr) };
   });
 
   app.post("/v1/me/wallet/withdraw", { schema: { body: WithdrawBody, response: responses(WithdrawResponse) } }, async (req) => {

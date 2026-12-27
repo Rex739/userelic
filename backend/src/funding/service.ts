@@ -31,6 +31,8 @@ export class AccountFunder {
   private readonly now: () => Date;
   private readonly log: (msg: string, detail?: unknown) => void;
   private pausedUntil = 0;
+  /** True while the platform cannot open accounts (no XLM, daily limit, failed payment): users have to fund their own. */
+  stalled = false;
 
   constructor(config: Config, secret: string, stellar: StellarClient, now: () => Date, log: (msg: string, detail?: unknown) => void = () => {}) {
     this.key = Keypair.fromSecret(secret);
@@ -52,6 +54,7 @@ export class AccountFunder {
 
   private pause(msg: string, detail?: unknown): void {
     this.pausedUntil = this.now().getTime() + RETRY_AFTER_FAILURE_MS;
+    this.stalled = true;
     this.log(msg, detail);
   }
 
@@ -69,8 +72,10 @@ export class AccountFunder {
       const [tx] = await db.select().from(transactions).where(eq(transactions.hash, hash)).limit(1);
       if (!tx) { await this.release(db, ids); continue; } // never sent, or the network asked us to try again later
       const { status, resultCode, opCode } = await this.stellar.refresh(db, tx.id);
-      if (status === "succeeded") await this.markFunded(db, ids);
-      else if (status === "failed") {
+      if (status === "succeeded") {
+        await this.markFunded(db, ids);
+        this.stalled = false;
+      } else if (status === "failed") {
         await this.release(db, ids);
         this.pause("account funding transaction failed", { hash, resultCode, opCode });
       } else if (this.now().getTime() - tx.createdAt.getTime() < GIVE_UP_MS) return false;
@@ -83,7 +88,7 @@ export class AccountFunder {
   private async fundNext(db: Db): Promise<void> {
     const waiting = await db.select().from(users).where(and(isNull(users.fundedAt), isNull(users.fundingHash)))
       .orderBy(asc(users.createdAt)).limit(FUNDING_BATCH);
-    if (!waiting.length) return;
+    if (!waiting.length) { this.stalled = false; return; } // nothing to pay, so nothing is known to be wrong
 
     const dayAgo = new Date(this.now().getTime() - 86_400_000);
     const [paid] = await db.select({ n: count() }).from(users).where(and(gt(users.fundedAt, dayAgo), isNotNull(users.fundingHash)));
@@ -114,8 +119,10 @@ export class AccountFunder {
     const tx = builder.setTimeout(TX_VALID_SEC).build();
     tx.sign(this.key);
 
-    await db.update(users).set({ fundingHash: Buffer.from(tx.hash()).toString("hex"), fundingStroops: this.amount.toString() })
-      .where(inArray(users.id, batch.map((u) => u.id)));
+    const claimed = await db.update(users).set({ fundingHash: Buffer.from(tx.hash()).toString("hex"), fundingStroops: this.amount.toString() })
+      .where(and(inArray(users.id, batch.map((u) => u.id)), isNull(users.fundedAt), isNull(users.fundingHash))).returning({ id: users.id });
+    // Someone opened their own account since the check above, so this transaction would fail: the next pass builds another.
+    if (claimed.length < batch.length) return void (await this.release(db, claimed.map((u) => u.id)));
     // Do not wait here (it would hold up lending flows): the next pass settles the outcome.
     await this.stellar.submitSigned(db, { xdr: tx.toXDR(), address: this.address, kind: "account_funding", pollCapMs: 0 });
   }

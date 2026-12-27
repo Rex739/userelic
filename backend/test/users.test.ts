@@ -163,7 +163,11 @@ test("USDC setup: refused until the wallet is open, one trustline to sign, then 
   await post("/v1/me/wallet");
   await own.update(users).set({ address: key.publicKey() }).where(eq(users.privyUserId, "did:privy:gina"));
   assert.equal((await post("/v1/me/wallet/usdc")).json().error.code, "wallet_not_active");
-  chain.exists = true;
+  assert.equal((await post("/v1/me/wallet")).json().wallet.status, "unfunded");
+  chain.exists = true; // the user sent XLM to the address
+  assert.equal((await post("/v1/me/wallet")).json().wallet.status, "active");
+  const missing = (await post("/v1/me/wallet/setup")).json();
+  assert.deepEqual([missing.missing, missing.signing], ["25000000", []]);
   const setup = (await post("/v1/me/wallet/usdc")).json();
   assert.equal(setup.ready, false);
   const tx: any = TransactionBuilder.fromXDR(setup.signing[0].xdr, Networks.TESTNET);
@@ -179,5 +183,19 @@ test("USDC setup: refused until the wallet is open, one trustline to sign, then 
   assert.equal(done.json().transaction.status, "succeeded", done.body);
   assert.deepEqual((await post("/v1/me/wallet/usdc")).json(), { ready: true, signing: [] });
   assert.equal((await app.inject({ method: "POST", url: "/v1/me/wallet/usdc" })).statusCode, 401);
+  await app.close();
+});
+
+test("wallet status: activating while the platform can pay, unfunded when it cannot, activating once a payment is sent", async () => {
+  const p = privy();
+  const funder = { stalled: false };
+  const app = await testApp({ db, funder, config: { ...testConfig, funderSecretKey: Keypair.random().secret() }, clients: { privy: new PrivyClient(APP, "shh", p.fetchFn) } });
+  const headers = auth(await token("did:privy:hana"));
+  const status = async () => (await app.inject({ method: "POST", url: "/v1/me/wallet", headers })).json().wallet.status;
+  assert.equal(await status(), "activating");
+  funder.stalled = true;
+  assert.equal(await status(), "unfunded");
+  await db.update(users).set({ fundingHash: "h", fundingStroops: "25000000" }).where(eq(users.privyUserId, "did:privy:hana"));
+  assert.equal(await status(), "activating");
   await app.close();
 });

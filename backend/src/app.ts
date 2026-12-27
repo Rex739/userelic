@@ -47,6 +47,8 @@ export interface Deps {
   fetch: FetchLike;
   now: () => Date;
   clients: Clients; // later tasks add fields
+  /** Opens accounts with the platform's XLM; absent without a funder key. */
+  funder?: { readonly stalled: boolean };
 }
 
 /**
