@@ -22,7 +22,7 @@ export function OverviewScreen() {
   const portfolio = usePortfolio();
   const activity = useActivity();
   return (
-    <PageContent title="Overview" heading="Your money, in perspective" description="A little more clarity for your next move.">
+    <PageContent title="Overview">
       <QueryState query={portfolio} loading="Loading your portfolio…">{(summary) => (
         <>
           <div className="mb-6">

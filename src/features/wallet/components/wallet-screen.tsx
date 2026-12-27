@@ -11,7 +11,7 @@ export function WalletScreen() {
   const wallet = useWallet();
   const portfolio = usePortfolio();
   return (
-    <PageContent title="Wallet" heading="Move money in and out" description="Your wallet is yours alone: nothing leaves it without your approval.">
+    <PageContent title="Wallet">
       <QueryState query={wallet} loading="Setting up your wallet…">{(me) => me.wallet.status === "view_only" ? null : (
         <div className="overview-grid">
           <DepositCard wallet={me.wallet} />

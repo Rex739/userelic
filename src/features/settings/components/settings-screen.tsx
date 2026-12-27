@@ -14,7 +14,7 @@ export function SettingsScreen() {
   const signOut = useSignOut();
   const setGuideOpen = useUiStore((state) => state.setGuideOpen);
   return (
-    <PageContent title="Settings" heading="Your account">
+    <PageContent title="Settings">
       <Card className="overview-card grid max-w-xl justify-items-start gap-4 text-sm">
         <CardTitle>Signed in with Google</CardTitle>
         <p>{user?.google?.email ?? "Loading…"}</p>

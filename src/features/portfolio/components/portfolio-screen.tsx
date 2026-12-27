@@ -12,7 +12,7 @@ import { SummaryCards } from "./summary-cards";
 
 export function PortfolioScreen() {
   return (
-    <PageContent title="Portfolio" heading="Everything you hold" description="Choose an investment to sell it.">
+    <PageContent title="Portfolio">
       <QueryState query={usePortfolio()} loading="Loading your portfolio…">{(summary) => (
         <>
           <IncompleteNotice summary={summary} />
