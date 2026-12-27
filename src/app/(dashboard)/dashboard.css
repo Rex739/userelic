@@ -1,22 +1,20 @@
 .app-layout { min-height: 100svh; display: grid; grid-template-columns: 220px minmax(0,1fr); background: #faf9fd; color: #181625; }
 .app-sidebar { position: sticky; top: 0; height: 100svh; display: flex; flex-direction: column; padding: 30px 16px 24px; border-right: 1px solid #ebe9f2; background: #fff; }
-.app-sidebar > a { margin: 2px 12px 48px; }
+
 .app-sidebar .login-brand { font-size: 24px; }
 .app-side-nav { display: grid; gap: 5px; }
 .app-nav-link { display: flex; align-items: center; gap: 13px; min-height: 44px; padding: 0 14px; border-radius: 10px; color: #625e72; font-size: 14px; font-weight: 500; transition: background .15s, color .15s; }
 .app-nav-link:hover { background: #f6f3ff; color: #6c4de6; }
 .app-nav-link.is-active { background: #eee9ff; color: #6645e7; }
-.sidebar-note { margin: auto 12px 0; padding-top: 24px; border-top: 1px solid #f0eef4; color: #9a96a8; font-size: 12px; line-height: 1.7; }
-.sidebar-note strong { color: #6b6580; font-weight: 500; }
+.sidebar-sign-out { margin: auto 0 0; padding-top: 20px; border-top: 1px solid #f0eef4; }
+.app-menu-sheet .app-sign-out { margin-top: 20px; }
 .app-main { min-width: 0; }
 .app-header { height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 40px; border-bottom: 1px solid #ebe9f2; background: rgba(255,255,255,.75); }
 .app-header-title { display: flex; align-items: center; gap: 14px; }
 .app-header-title h1 { font-size: 20px; font-weight: 600; letter-spacing: -.04em; }
 .sample-badge { display: inline-flex; padding: 5px 10px; border-radius: 999px; background: #eee9ff; color: #6544dd; font-size: 11px; font-weight: 500; white-space: nowrap; }
-.app-header-note { color: #a09bab; font-size: 12px; }
-.app-header-note span { margin-left: 9px; color: #775ce5; }
 .app-header-brand, .app-mobile-nav { display: none; }
-.overview-content { position: relative; overflow: hidden; max-width: 1500px; margin: auto; padding: 36px 40px 32px; isolation: isolate; }
+.overview-content { position: relative; overflow: hidden; width: 100%; margin: 0; padding: 36px 40px 32px; isolation: isolate; }
 .overview-content::before { position: absolute; z-index: -1; top: 0; right: -70px; width: 480px; height: 260px; border-radius: 50%; background: radial-gradient(ellipse, rgba(220,211,255,.7), transparent 70%); content: ""; pointer-events: none; }
 .overview-intro { margin-bottom: 25px; }
 .overview-kicker, .card-eyebrow { color: #9188ac; font-size: 10px; font-weight: 500; letter-spacing: .13em; }
@@ -68,7 +66,6 @@
   .app-header-brand .login-brand-mark { width: 27px; height: 27px; }
   .app-header-title { display: contents; }
   .app-header-title h1 { order: 3; flex: 0 0 100%; font-size: 19px; }
-  .app-header-note { display: none; }
   .sample-badge { font-size: 10px; }
   .overview-content { padding: 24px 20px 28px; }
   .overview-content::before { width: 300px; height: 180px; }
@@ -90,4 +87,28 @@
   .app-mobile-nav > a, .app-mobile-more { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; height: 50px; padding: 0; border: 0; background: transparent; color: #777184; font-size: 10px; font-weight: 500; }
   .app-mobile-nav > a.is-active { color: #6c4de6; }
   .app-mobile-more:hover { background: transparent; }
+}
+
+@media (min-width: 768px) {
+  .app-layout { transition: grid-template-columns 240ms ease; }
+  .app-layout.is-sidebar-collapsed { grid-template-columns: 72px minmax(0,1fr); }
+  .app-sidebar { min-width: 0; overflow: hidden; }
+  .sidebar-header { position: relative; flex: 0 0 82px; transition: flex-basis 240ms ease; }
+  .sidebar-header > a { position: absolute; top: 2px; left: 12px; max-width: 140px; overflow: hidden; white-space: nowrap; }
+  .sidebar-header .login-brand { white-space: nowrap; }
+  .sidebar-header .login-brand-mark { flex: 0 0 32px; }
+  .sidebar-toggle { position: absolute; top: 0; right: 0; display: grid; width: 36px; height: 36px; place-items: center; border-radius: 10px; color: #625e72; transition: top 240ms ease, right 240ms ease, background 150ms ease, color 150ms ease; }
+  .sidebar-toggle:hover { background: #f6f3ff; color: #6c4de6; }
+  .sidebar-toggle:focus-visible { outline: 2px solid #6c4de6; outline-offset: 2px; }
+  .app-nav-link, .sidebar-sign-out button { overflow: hidden; white-space: nowrap; }
+  .app-nav-link svg, .sidebar-sign-out button svg { flex: 0 0 auto; }
+  .sidebar-header .login-brand > span, .app-nav-link span, .sidebar-sign-out button span { max-width: 150px; opacity: 1; overflow: hidden; white-space: nowrap; transition: opacity 140ms ease, max-width 240ms ease; }
+  .is-sidebar-collapsed .sidebar-header { flex-basis: 112px; }
+  .is-sidebar-collapsed .sidebar-header > a { left: 4px; }
+  .is-sidebar-collapsed .sidebar-toggle { top: 48px; right: 2px; }
+  .is-sidebar-collapsed .sidebar-header .login-brand > span, .is-sidebar-collapsed .app-nav-link span, .is-sidebar-collapsed .sidebar-sign-out button span { max-width: 0; opacity: 0; }
+  .is-sidebar-collapsed .app-nav-link, .is-sidebar-collapsed .sidebar-sign-out button { gap: 0; padding-inline: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-layout, .sidebar-header, .sidebar-toggle, .sidebar-header .login-brand > span, .app-nav-link span, .sidebar-sign-out button span { transition: none; }
 }
