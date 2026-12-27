@@ -6,6 +6,7 @@ export interface ActivityLine { title: string; amount?: string; incoming: boolea
 
 const titles: Record<string, string> = {
   change_trust: "Asset turned on",
+  xlm_conversion: "XLM converted to USDC",
   setup_fee: "Wallet setup fee",
   withdrawal: "Withdrawal",
   bridge_deposit: "Collateral deposit",

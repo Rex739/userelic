@@ -4,8 +4,8 @@ import { ApiError } from "@/services/api/client";
 const messages: Record<string, string> = {
   unauthorized: "Your session has expired. Please sign in again.",
   rate_limited: "Too many requests. Please wait a minute and try again.",
-  account_not_found: "Your wallet is still being opened. Please try again shortly.",
-  wallet_not_active: "Your wallet is still being opened. Please try again shortly.",
+  account_not_found: "Your wallet is not open yet. Make your first deposit on the Wallet page.",
+  wallet_not_active: "Your wallet is not open yet. Make your first deposit on the Wallet page.",
   setup_fee_pending: "Your wallet setup fee is being confirmed. Please try again in a few seconds.",
   quote_expired: "That price has expired. Please try again.",
   issuer_authorization_required: "The issuer must approve your wallet before it can hold this asset.",

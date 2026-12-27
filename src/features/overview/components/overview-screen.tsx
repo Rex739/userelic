@@ -30,7 +30,7 @@ export function OverviewScreen() {
           <div className="overview-grid">
             <Card className="overview-card">
               <CardHeader><div><p className="card-eyebrow">YOUR ASSETS</p><CardTitle>Holdings</CardTitle></div><Link href="/portfolio" className="view-link">View all</Link></CardHeader>
-              {summary.rows.length ? <HoldingsTable summary={summary} /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Deposit USDC</Link> to get started.</Notice>}
+              {summary.rows.length ? <HoldingsTable summary={summary} /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Make a deposit</Link> to get started.</Notice>}
             </Card>
             <Card className="overview-card">
               <CardHeader><div><p className="card-eyebrow">LATEST MOVEMENTS</p><CardTitle>Recent activity</CardTitle></div><Link href="/activity" className="view-link">View all</Link></CardHeader>

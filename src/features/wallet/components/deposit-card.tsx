@@ -1,41 +1,60 @@
 "use client";
 
-import { useState } from "react";
 import { Notice } from "@/components/shared/notice";
 import { QueryState } from "@/components/shared/query-state";
-import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
-import { errorMessage } from "@/lib/error-message";
-import type { Me } from "@/services/api/wallet";
-import { useUsdcSetup } from "../hooks/use-usdc-setup";
+import { formatUnits } from "@/lib/money";
+import type { Me, WalletSetup } from "@/services/api/wallet";
+import { useWalletSetup } from "../hooks/use-wallet-setup";
+import { DepositAddress } from "./deposit-address";
+import { SetupPanel } from "./setup-panel";
 
-const statusText = {
-  activating: "Opening your wallet on the Stellar network. This usually takes under 30 seconds.",
-  unfunded: "Your wallet is created but not open on the Stellar network yet, so it cannot receive money.",
-  view_only: "Deposits are off in view-only mode.",
-} as const;
+/** The backend's smallest first deposit (KEEP_XLM), needed here before the wallet exists on the network. */
+const FIRST_DEPOSIT_XLM = 5;
+
+function FirstDeposit({ address, missing }: { address: string; missing?: string }) {
+  return (
+    <>
+      {missing ? (
+        <Notice>Your wallet is open, but it needs <strong>{formatUnits(missing, 7, { maxFraction: 7 })} XLM</strong> more before you can use it.</Notice>
+      ) : (
+        <p>Send <strong>at least {FIRST_DEPOSIT_XLM} XLM</strong> to this address to open your wallet. You can buy XLM on most exchanges and withdraw it here.</p>
+      )}
+      <DepositAddress address={address} />
+      <ul className="grid list-disc gap-1 pl-5 text-muted-foreground">
+        <li>Choose the <strong>Stellar network</strong> (XLM). Anything sent on another network is lost.</li>
+        {!missing && <li>Send XLM first. USDC cannot arrive until your wallet is open.</li>}
+        <li>No memo is needed.</li>
+        <li>{FIRST_DEPOSIT_XLM} XLM stays in your wallet for network costs. You can turn the rest into USDC.</li>
+      </ul>
+      <p role="status" className="text-muted-foreground">Waiting for your deposit. This page updates by itself.</p>
+    </>
+  );
+}
+
+function ReadyToDeposit({ address, setup }: { address: string; setup: WalletSetup }) {
+  if (!setup.usdcReady) return null;
+  return (
+    <>
+      <p>Send USDC or XLM on the <strong>Stellar network</strong> to this address. Anything sent on another network is lost.</p>
+      <DepositAddress address={address} />
+    </>
+  );
+}
 
 export function DepositCard({ wallet }: { wallet: Me["wallet"] }) {
-  const { setup, enable } = useUsdcSetup(wallet);
-  const [copied, setCopied] = useState(false);
-
+  const { setup, finish } = useWalletSetup(wallet);
   return (
     <Card className="overview-card grid content-start gap-4 text-sm">
-      <CardTitle>Deposit USDC</CardTitle>
-      {wallet.status !== "active" ? <Notice>{statusText[wallet.status]}</Notice> : (
-        <QueryState query={setup}>{({ ready }) => ready ? (
+      <CardTitle>{wallet.status === "unfunded" ? "Open your wallet" : "Deposit"}</CardTitle>
+      {wallet.status === "view_only" && <Notice>Deposits are off in view-only mode.</Notice>}
+      {wallet.status === "activating" && <Notice>Opening your wallet on the Stellar network. This usually takes under 30 seconds.</Notice>}
+      {wallet.status === "unfunded" && <FirstDeposit address={wallet.address} />}
+      {wallet.status === "active" && (
+        <QueryState query={setup}>{(data) => data.missing !== "0" ? <FirstDeposit address={wallet.address} missing={data.missing} /> : (
           <>
-            <p>Send USDC on the <strong>Stellar network</strong> to this address. USDC sent on any other network will be lost.</p>
-            <code className="rounded-lg bg-muted px-3 py-2 text-xs break-all">{wallet.address}</code>
-            <Button variant="outline" onClick={async () => { await navigator.clipboard.writeText(wallet.address); setCopied(true); }}>
-              {copied ? "Address copied" : "Copy address"}
-            </Button>
-          </>
-        ) : (
-          <>
-            <p>Turn on USDC once before your first deposit. Until then, USDC sent to your wallet is rejected.</p>
-            <Button disabled={enable.isPending} onClick={() => enable.mutate()}>{enable.isPending ? "Turning on USDC…" : "Turn on USDC"}</Button>
-            {enable.error && <Notice tone="error">{errorMessage(enable.error)}</Notice>}
+            <SetupPanel setup={data} pending={finish.isPending} error={finish.error} onFinish={() => finish.mutate(data)} />
+            <ReadyToDeposit address={wallet.address} setup={data} />
           </>
         )}</QueryState>
       )}

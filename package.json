@@ -20,6 +20,7 @@
     "lucide-react": "latest",
     "motion": "latest",
     "next": "16.5.3",
+    "qrcode.react": "^4.2.0",
     "radix-ui": "latest",
     "react": "latest",
     "react-dom": "latest",
