@@ -1,6 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { amountField } from "@/lib/validation/fields";
 import { AmountField } from "@/components/shared/amount-field";
 import { AssetLabel } from "@/components/shared/asset-label";
 import { DetailList } from "@/components/shared/detail-list";
@@ -30,7 +34,7 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
   const debt = BigInt(position.debt.amount);
   const collateral = BigInt(position.collateral.amount);
   const [action, setAction] = useState<"repay" | "withdraw">();
-  const [text, setText] = useState("");
+
 
   const collateralValue = position.collateralValue === null ? null : BigInt(position.collateralValue);
   const debtValue = position.debtValue === null ? null : BigInt(position.debtValue);
@@ -40,10 +44,12 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
   const unit = repaying ? cash : asset;
   const decimals = repaying ? position.debt.decimals : position.collateral.decimals;
   const max = repaying ? fullRepayment(debt) : withdrawable(collateral, collateralValue, debtValue, debt);
+  const schema = z.object({ amount: amountField(decimals, { validate: (value) => max !== undefined && value > max ? `The most you can ${repaying ? "repay" : "take back"} is ${formatUnits(max, decimals)} ${unit.code}.` : repaying && cashBalance !== undefined && value > cashBalance ? `You have ${formatUnits(cashBalance, cash.decimals)} ${cash.code}.` : undefined }) });
+  const form = useForm({ resolver: zodResolver(schema), defaultValues: { amount: "" }, mode: "onChange" });
+  const text = useWatch({ control: form.control, name: "amount" });
+  const setText = (value: string) => form.setValue("amount", value, { shouldValidate: true });
   const amount = parseUnits(text, decimals);
-  const error = text && !amount ? "Enter a valid amount."
-    : amount && max !== undefined && amount > max ? `The most you can ${repaying ? "repay" : "take back"} is ${formatUnits(max, decimals)} ${unit.code}.`
-    : amount && repaying && cashBalance !== undefined && amount > cashBalance ? `You have ${formatUnits(cashBalance, cash.decimals)} ${cash.code}.` : undefined;
+  const error = text ? schema.shape.amount.safeParse(text).error?.issues[0]?.message : undefined;
   const ready = open && !busy && !!amount && !error && max !== undefined;
   const choose = (next: typeof action) => { setAction(next); setText(""); };
 
@@ -61,10 +67,9 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
         <Button variant={action === "withdraw" ? "default" : "outline"} aria-pressed={action === "withdraw"} disabled={busy} onClick={() => choose("withdraw")}>Take back collateral</Button>
       </div>
       {action && (
-        <form className="grid gap-3" onSubmit={(event) => {
-          event.preventDefault();
+        <form className="grid gap-3" onSubmit={form.handleSubmit(() => {
           if (ready) onSubmit({ type: action, marketId: position.marketId, amount: amount.toString() });
-        }}>
+        })}>
           <AmountField label={repaying ? "You repay" : "You take back"} code={unit.code} decimals={decimals} value={text} onChange={setText} balance={repaying ? cashBalance : undefined} error={error} disabled={busy} />
           {max !== undefined && max > 0n && (
             <button type="button" className="view-link cursor-pointer justify-self-start" disabled={busy} onClick={() => setText(unitsToDecimal(max, decimals))}>

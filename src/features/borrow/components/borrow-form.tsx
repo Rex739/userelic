@@ -1,7 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { amountField } from "@/lib/validation/fields";
 import { AmountField } from "@/components/shared/amount-field";
 import { DetailList } from "@/components/shared/detail-list";
 import { Notice } from "@/components/shared/notice";
@@ -27,8 +30,11 @@ interface BorrowFormProps {
 }
 
 export function BorrowForm({ offer: { market, asset, cash }, summary, position, idle, open, busy, onSubmit, onCancel }: BorrowFormProps) {
-  const [collateralText, setCollateralText] = useState("");
-  const [borrowText, setBorrowText] = useState("");
+  const form = useForm({ resolver: zodResolver(z.object({ collateral: amountField(asset.decimals, { optional: true }), borrow: amountField(cash.decimals) })), defaultValues: { collateral: "", borrow: "" }, mode: "onChange" });
+  const collateralText = useWatch({ control: form.control, name: "collateral" });
+  const borrowText = useWatch({ control: form.control, name: "borrow" });
+  const setCollateralText = (value: string) => form.setValue("collateral", value, { shouldValidate: true });
+  const setBorrowText = (value: string) => form.setValue("borrow", value, { shouldValidate: true });
 
   const holding = idle ?? summary.rows.find((row) => row.assetId === asset.id);
   const balance = holding ? (holding.amount === null ? undefined : BigInt(holding.amount)) : 0n;
@@ -47,21 +53,18 @@ export function BorrowForm({ offer: { market, asset, cash }, summary, position, 
   const margin = safetyMarginPct(collateralValue, debtAfter, market.liquidationRatio);
 
   const smallestDeposit = idle ? 0n : BigInt(market.collateralBridge?.minDeposit ?? "0");
-  const collateralError = collateralText && !collateral ? "Enter a valid amount."
-    : collateral && balance !== undefined && collateral > balance ? `You have ${formatUnits(balance, asset.decimals)} ${asset.code}.`
-    : collateral && collateral < smallestDeposit ? `The smallest amount is ${formatUnits(smallestDeposit, asset.decimals)} ${asset.code}.` : undefined;
+  const collateralSchema = amountField(asset.decimals, { optional: true, validate: (value) => balance !== undefined && value > balance ? `You have ${formatUnits(balance, asset.decimals)} ${asset.code}.` : value < smallestDeposit ? `The smallest amount is ${formatUnits(smallestDeposit, asset.decimals)} ${asset.code}.` : undefined });
   const minimum = BigInt(market.minBorrow ?? "0");
-  const borrowError = borrowText && !borrow ? "Enter a valid amount."
-    : borrow && priced && collateralValue > 0n && borrow > limit ? `You can borrow up to ${formatUsd(limit, cash.decimals)}.`
-    : borrow && borrow < minimum ? `The smallest loan is ${formatUsd(minimum, cash.decimals)}.` : undefined;
+  const borrowSchema = amountField(cash.decimals, { validate: (value) => priced && collateralValue > 0n && value > limit ? `You can borrow up to ${formatUsd(limit, cash.decimals)}.` : value < minimum ? `The smallest loan is ${formatUsd(minimum, cash.decimals)}.` : undefined });
+  const collateralError = collateralText ? collateralSchema.safeParse(collateralText).error?.issues[0]?.message : undefined;
+  const borrowError = borrowText ? borrowSchema.safeParse(borrowText).error?.issues[0]?.message : undefined;
   const ready = open && !busy && canReceive && priced && collateralValue > 0n && !!borrow && !collateralError && !borrowError;
 
   return (
     <Card className="overview-card mb-6">
-      <form className="grid gap-4 text-sm" onSubmit={(event) => {
-        event.preventDefault();
+      <form className="grid gap-4 text-sm" onSubmit={form.handleSubmit(() => {
         if (ready) onSubmit({ type: "borrow", marketId: market.marketId, borrowAmount: borrow.toString(), ...(collateral ? { collateralAmount: collateral.toString(), ...(idle ? { fromAccount: true } : {}) } : {}) });
-      }}>
+      })}>
         <CardTitle>Borrow against {asset.code}</CardTitle>
         <AmountField label={idle ? "Collateral, from your lending account" : position ? "Collateral to add (optional)" : "Collateral"} code={asset.code} decimals={asset.decimals} value={collateralText} onChange={setCollateralText} balance={balance} error={collateralError} disabled={busy} />
         <AmountField label="You borrow" code={cash.code} decimals={cash.decimals} value={borrowText} onChange={setBorrowText} error={borrowError} disabled={busy} />

@@ -1,12 +1,17 @@
 "use client";
 
 import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { amountField, memoFields, stellarAddress } from "@/lib/validation/fields";
+import { integerInput } from "@/lib/validation/numeric-input";
 import { AmountField } from "@/components/shared/amount-field";
 import { Notice } from "@/components/shared/notice";
 import { TransactionLink } from "@/components/shared/transaction-link";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import type { HoldingRow } from "@/features/portfolio/lib/summarize";
@@ -24,14 +29,19 @@ const canSend = (row: HoldingRow) => !!row.asset.issuer && row.amount !== null &
 export function WithdrawCard({ address, rows }: { address: string; rows: HoldingRow[] }) {
   const sendable = rows.filter(canSend);
   const [assetId, setAssetId] = useState<string>();
-  const [amount, setAmount] = useState("");
-  const [destination, setDestination] = useState("");
-  const [memo, setMemo] = useState("");
-  const [memoType, setMemoType] = useState<MemoType>("text");
+
   const [reviewing, setReviewing] = useState(false);
   const withdraw = useWithdraw(address);
 
   const row = sendable.find((item) => item.assetId === assetId) ?? sendable[0];
+  const balance = BigInt(row?.amount ?? "0");
+  const schema = z.object({ assetId: z.string().refine((id) => sendable.some((item) => item.assetId === id), "Choose an available asset."), amount: amountField(row?.decimals ?? 7, { validate: (value) => value > balance ? `You have ${formatUnits(balance, row?.decimals ?? 7)} ${row?.code ?? ""}.` : undefined }), destination: stellarAddress }).and(memoFields);
+  const form = useForm({ resolver: zodResolver(schema), defaultValues: { assetId: row?.assetId ?? "", amount: "", destination: "", memo: "", memoType: "text" as MemoType }, mode: "onChange" });
+  const amount = useWatch({ control: form.control, name: "amount" });
+  const destination = useWatch({ control: form.control, name: "destination" });
+  const memo = useWatch({ control: form.control, name: "memo" });
+  const memoType = useWatch({ control: form.control, name: "memoType" });
+  const setAmount = (value: string) => form.setValue("amount", value, { shouldValidate: true });
   if (withdraw.data) {
     return (
       <Card className="overview-card grid content-start gap-4 text-sm">
@@ -50,26 +60,29 @@ export function WithdrawCard({ address, rows }: { address: string; rows: Holding
     );
   }
 
-  const balance = BigInt(row.amount ?? "0");
   const units = parseUnits(amount, row.decimals);
-  const amountError = amount && !units ? "Enter a valid amount." : units && units > balance ? `You have ${formatUnits(balance, row.decimals)} ${row.code}.` : undefined;
-  const valid = !!units && !amountError && /^G[A-Z2-7]{55}$/.test(destination.trim());
+  const validation = schema.safeParse({ assetId: row.assetId, amount, destination, memo, memoType });
+  const errors = validation.success ? {} : validation.error.flatten().fieldErrors;
+  const amountError = amount ? errors.amount?.[0] : undefined;
+  const valid = validation.success && !!units;
   const locked = reviewing || withdraw.isPending;
 
   return (
     <Card className="overview-card">
       <form className="grid content-start gap-4 text-sm" onSubmit={(event) => {
-        event.preventDefault();
+        form.setValue("assetId", row.assetId);
+        void form.handleSubmit(() => {
         if (!valid) return;
         if (!reviewing) return setReviewing(true);
         withdraw.mutate({ assetId: row.assetId, amount: units.toString(), destination: destination.trim(), ...(memo.trim() ? { memo: { type: memoType, value: memo.trim() } } : {}) },
           { onError: () => setReviewing(false) });
+        })(event);
       }}>
         <CardTitle>Withdraw</CardTitle>
         {sendable.length > 1 && (
           <Field>
             <FieldLabel htmlFor="withdraw-asset">Asset</FieldLabel>
-            <Select id="withdraw-asset" value={row.assetId} disabled={locked} onChange={(event) => { setAssetId(event.target.value); setAmount(""); }}>
+            <Select id="withdraw-asset" value={row.assetId} disabled={locked} onChange={(event) => { setAssetId(event.target.value); form.setValue("assetId", event.target.value, { shouldValidate: true }); setAmount(""); }}>
               {sendable.map((item) => <option key={item.assetId} value={item.assetId}>{item.code}</option>)}
             </Select>
           </Field>
@@ -77,17 +90,19 @@ export function WithdrawCard({ address, rows }: { address: string; rows: Holding
         <AmountField label="Amount" code={row.code} decimals={row.decimals} value={amount} onChange={setAmount} balance={balance} error={amountError} disabled={locked} />
         <Field>
           <FieldLabel htmlFor="withdraw-destination">Stellar address</FieldLabel>
-          <Input id="withdraw-destination" autoComplete="off" spellCheck={false} placeholder="G…" value={destination} disabled={locked} onChange={(event) => setDestination(event.target.value)} />
+          <Input id="withdraw-destination" autoComplete="off" spellCheck={false} placeholder="G…" value={destination} disabled={locked} aria-invalid={!!destination && !!errors.destination} aria-describedby={destination && errors.destination ? "withdraw-destination-error" : undefined} onChange={(event) => form.setValue("destination", event.target.value, { shouldValidate: true })} />
+          {destination && errors.destination && <FieldError id="withdraw-destination-error">{errors.destination[0]}</FieldError>}
         </Field>
         <Field>
           <FieldLabel htmlFor="withdraw-memo">Memo (optional)</FieldLabel>
           <div className="flex gap-2">
-            <Select aria-label="Memo type" className="w-28" value={memoType} disabled={locked} onChange={(event) => setMemoType(event.target.value as MemoType)}>
+            <Select aria-label="Memo type" className="w-28" value={memoType} disabled={locked} onChange={(event) => form.setValue("memoType", event.target.value as MemoType, { shouldValidate: true })}>
               <option value="text">Text</option>
               <option value="id">Number</option>
             </Select>
-            <Input id="withdraw-memo" autoComplete="off" value={memo} disabled={locked} onChange={(event) => setMemo(event.target.value)} />
+            <Input id="withdraw-memo" autoComplete="off" inputMode={memoType === "id" ? "numeric" : "text"} value={memo} disabled={locked} aria-invalid={!!errors.memo} aria-describedby={errors.memo ? "withdraw-memo-error" : undefined} onChange={(event) => { const next = event.target.value; if (memoType === "text" || integerInput(next) || (!integerInput(memo) && next.length < memo.length)) form.setValue("memo", next, { shouldValidate: true }); }} />
           </div>
+          {errors.memo && <FieldError id="withdraw-memo-error">{errors.memo[0]}</FieldError>}
           <FieldDescription>Sending to an exchange? Copy the memo it gives you, or your money may be lost.</FieldDescription>
         </Field>
         {reviewing && units && (
