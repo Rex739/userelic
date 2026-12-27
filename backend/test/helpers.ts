@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { after, getTestContext } from "node:test";
+import { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildApp } from "../src/app.ts";
 import type { Deps } from "../src/app.ts";
@@ -94,22 +94,16 @@ async function buildTemplate(): Promise<Blob> {
   return new Blob([data]);
 }
 
-// Each database holds a whole Postgres in memory and keeps the process alive until it is closed. One opened inside a
-// test is closed when that test ends; one opened at the top of a file is shared, so it is closed after the last test.
-const shared: PGlite[] = [];
-after(async () => { await Promise.all(shared.splice(0).map((c) => c.close())); });
+// A database holds a whole Postgres in memory (hundreds of MB), so each test file, which is its own process, uses one.
+// It keeps the process alive until it is closed.
+let opened: Promise<PGlite> | undefined;
+after(async () => { await (await opened)?.close(); });
 
-let template: Promise<Blob> | undefined;
+/** This file's database, emptied. Calling it again empties it for every earlier caller too, so call it once per test. */
 export async function testDb(): Promise<Db> {
-  // Read before the await: after it, this is the context of whichever test first built the template.
-  const t = getTestContext();
-  const client = new PGlite({ loadDataDir: await (template ??= buildTemplate()) });
-  if (t && "after" in t) {
-    let opened: PGlite | undefined = client;
-    // The runner keeps finished tests and their hooks, so let go of the database as well as closing it.
-    t.after(async () => { const c = opened; opened = undefined; await c?.close(); });
-  } else shared.push(client);
-  await client.waitReady;
+  const client = await (opened ??= buildTemplate().then((loadDataDir) => PGlite.create({ loadDataDir })));
+  const { rows } = await client.query<{ name: string }>("select quote_ident(tablename) as name from pg_tables where schemaname = 'public'");
+  await client.exec(`truncate ${rows.map((r) => r.name).join(", ")} restart identity cascade`);
   return drizzle(client, { schema }) as unknown as Db;
 }
 

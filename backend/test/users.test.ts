@@ -149,19 +149,18 @@ test("USDC setup: refused until the wallet is open, one trustline to sign, then 
   const line = { asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: TESTNET_USDC_ISSUER, balance: "0.0000000", is_authorized: true };
   const chain = { exists: false, lines: [] as object[] };
   const p = privy();
-  const own = await testDb();
   const f = fakeFetch({
     [`GET ${config.horizonUrl}/accounts/${key.publicKey()}`]: () => chain.exists
       ? { sequence: "7", subentry_count: chain.lines.length, balances: [...chain.lines, { asset_type: "native", balance: "2.5" }] }
       : new Response("{}", { status: 404 }),
     "POST https://soroban-testnet.stellar.org/": () => { chain.lines = [line]; return { result: { status: "SUCCESS", ledger: 1 } }; },
   });
-  const app = await testApp({ db: own, config, clients: { privy: new PrivyClient(APP, "shh", p.fetchFn), stellar: new StellarClient(config, f, { pollIntervalMs: 0 }) } });
+  const app = await testApp({ db, config, clients: { privy: new PrivyClient(APP, "shh", p.fetchFn), stellar: new StellarClient(config, f, { pollIntervalMs: 0 }) } });
   const headers = auth(await token("did:privy:gina"));
   const post = (url: string, payload?: object) => app.inject({ method: "POST", url, headers, ...(payload ? { payload } : {}) });
   assert.equal((await post("/v1/me/wallet/usdc")).json().error.code, "user_not_found");
   await post("/v1/me/wallet");
-  await own.update(users).set({ address: key.publicKey() }).where(eq(users.privyUserId, "did:privy:gina"));
+  await db.update(users).set({ address: key.publicKey() }).where(eq(users.privyUserId, "did:privy:gina"));
   assert.equal((await post("/v1/me/wallet/usdc")).json().error.code, "wallet_not_active");
   assert.equal((await post("/v1/me/wallet")).json().wallet.status, "unfunded");
   chain.exists = true; // the user sent XLM to the address
