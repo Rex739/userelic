@@ -32,6 +32,7 @@ Interactive documentation (Swagger UI) is at `/docs`, live at https://api.userel
 | `TEMPLAR_API_KEY`, `TEMPLAR_BASE_URL` | no | Templar lending, prices and positions, **mainnet only** (see [Networks](#networks)). The key needs the `relay:submit` and `relay:read` scopes. On mainnet without a key, markets and prices still work, because Templar serves them without one; every route that opens an account or moves money returns 503 `provider_not_configured`. Default base `https://api.templarfi.org/v1` |
 | `NEAR_RPC_URL` | no | NEAR RPC: a recent block hash when creating a universal account, and reads that follow a HOT withdrawal. Default `https://rpc.mainnet.near.org` |
 | `PRIVY_APP_ID`, `PRIVY_APP_SECRET` | no (both or neither) | Privy login and wallet creation; use the same app id as the frontend. Without them `/v1/me` routes return 503 `provider_not_configured`. The secret is server-only |
+| `MOONPAY_PUBLISHABLE_KEY`, `MOONPAY_SECRET_KEY` | no (both or neither) | Buying by card or bank; see [Card and bank payments](#card-and-bank-payments). Live keys on mainnet, test keys on testnet. The secret is server-only |
 | `FUNDER_SECRET_KEY` | no | Secret key (`S...`) of the platform account that opens new users' accounts; see [Account funding](#account-funding). Use a dedicated account |
 | `ACCOUNT_FUNDING_XLM` | no | starting balance per new account, default `2.5` (1 to 10) |
 | `ACCOUNT_FUNDING_DAILY_LIMIT` | no | most accounts funded in any 24 hours, default `50` |
@@ -267,6 +268,29 @@ buy. `GET /v1/me` shows it (`setupFee.status`: `none`, `due`, `paid`) so the fro
 - `netWorth` is wallet + collateral - debt. `netUsd` is `null` unless every position was read and has a fresh price;
   `complete` is also `false` when a wallet holding has no fresh price.
 - The Horizon account read (classic balances) is still required: if it fails the request is a 502.
+
+### Value history
+
+`GET /v1/me/portfolio/history?range=week|month|year|all` (owner only) returns what the portfolio was worth over time. The
+past cannot be looked up, so the server records each open wallet about every 6 hours (`src/portfolio/history.ts`, table
+`portfolio_snapshots`), starting with the first deploy that has it. Nothing is recorded while any price, balance or loan is
+unknown, so an outage leaves a gap instead of a false drop. Not recorded in view-only mode. One wallet is read every 5
+seconds, enough for about 4,000 wallets; each read makes several requests to the Stellar RPC.
+
+## Card and bank payments
+
+With MoonPay keys, users can buy XLM or USDC on MoonPay's page, which sends it straight to their wallet. MoonPay takes the
+payment, checks the buyer's identity and handles refunds. A payment needs no webhook here: the money shows up on Stellar
+like any other deposit, and opens a new wallet the same way.
+
+1. Open a MoonPay business account and complete its review. Copy the keys from Developers > API Keys.
+2. On a testnet server, set the test keys and make a test purchase (test money; XLM only).
+3. Set the live keys. MoonPay must also approve the website's domain.
+
+- The payment page opens only from the IP address that asked for it (MoonPay's rule). Behind a proxy, `TRUST_PROXY` must be
+  on, or every user is refused. The API must be reachable over IPv4 only, like MoonPay's page; otherwise users with both kinds of
+  address can be refused. iCloud Private Relay and VPNs that change address can also cause it.
+- After paying, users return to `/wallet` on the site they came from if `CORS_ORIGINS` lists it by name.
 
 ## Signing model
 

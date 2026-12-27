@@ -228,6 +228,10 @@ test("the portfolio includes XOXNO loans, and never hides a position it does not
   assert.deepEqual([p.positionsStatus, p.positionsFrom], ["ok", ["xoxno"]]);
   assert.deepEqual([p.lendingPositions[0].provider, p.lendingPositions[0].marketId, p.lendingPositions[0].ltvPct], ["xoxno", M, "40"]);
   assert.equal(p.idleFunds, null); // only a Templar key can tell
+  assert.deepEqual((await w.xoxno.borrowOptions(`stellar:${USTRY}`, BigInt(usd(100)))).map((o) => [o.provider, o.marketId, o.aprPct, o.minCollateralValue]), [["xoxno", M, "3.00", 83333334n]]);
+  assert.deepEqual(await w.xoxno.borrowOptions(USDC_REGISTRY_ID, 1n), []);
+  await assert.rejects(w.xoxno.borrowOptions(`stellar:${USTRY}`, 10n ** 15n), { code: "market_full" });
+  assert.equal((await w.act("repay", { amount: usd(10) })).provider, "xoxno");
   for (const odd of [
     { ...mine(100), spoke: 1 }, { ...mine(100), hub: 3 },
     { id: 7, supplies: { [USTRY]: 1n, [CETES]: 1n }, debts: {} }, { id: 7, supplies: { [USTRY]: 1n }, debts: { [CETES]: 1n } },

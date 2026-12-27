@@ -42,6 +42,8 @@ export interface Config {
   usdcTestnetContract?: string;
   /** Account (G...) every signed-in user sees, with everything that moves money refused (VIEW_ONLY_ADDRESS). Unset = normal. */
   viewOnlyAddress?: string;
+  /** MoonPay keys (both or neither): buying XLM and USDC by card or bank. The secret is server-only. */
+  moonpay?: { publishable: string; secret: string };
   /** Most collateral one wallet may put in XOXNO through us, USD with 7 decimals. 0 stops new deposits and loans. */
   xoxnoMaxDeposit: bigint;
 }
@@ -103,6 +105,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (!/^\d(\.\d{1,7})?$/.test(setupFee) || Number(setupFee) > 5) throw new ConfigError("SETUP_FEE_USDC must be between 0 and 5");
   const xoxnoLimit = env.XOXNO_MAX_DEPOSIT_USD || "500";
   if (!/^\d{1,6}$/.test(xoxnoLimit)) throw new ConfigError("XOXNO_MAX_DEPOSIT_USD must be a whole number of dollars (0 to 999999)");
+  const [publishable, secret] = [env.MOONPAY_PUBLISHABLE_KEY, env.MOONPAY_SECRET_KEY];
+  // Test keys take no real money and live keys do, so each belongs to one network. Never echo the values.
+  const mode = network === "mainnet" ? "live" : "test";
+  if ((publishable || secret) && !(publishable?.startsWith(`pk_${mode}_`) && secret?.startsWith(`sk_${mode}_`)))
+    throw new ConfigError(`MOONPAY_PUBLISHABLE_KEY and MOONPAY_SECRET_KEY must be set together, and be ${mode} keys on ${network}`);
   const d = DEFAULTS[network];
   return {
     network,
@@ -129,6 +136,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     setupFeeUnits: toUnits(setupFee, 7),
     usdcTestnetContract: env.USDC_TESTNET_CONTRACT || undefined,
     viewOnlyAddress: env.VIEW_ONLY_ADDRESS || undefined,
+    ...(publishable && secret ? { moonpay: { publishable, secret } } : {}),
     xoxnoMaxDeposit: toUnits(xoxnoLimit, 7),
   };
 }

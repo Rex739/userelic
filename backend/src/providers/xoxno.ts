@@ -8,6 +8,7 @@
  */
 import { Address, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { AppError, badRequest } from "../errors.ts";
+import type { BorrowOption } from "../liquidity/compare.ts";
 import type { LendingPositionView, PositionsSource } from "../portfolio/service.ts";
 import { sacAddress } from "../stellar/assets.ts";
 import type { StellarClient } from "../stellar/client.ts";
@@ -114,6 +115,16 @@ export class XoxnoClient implements PositionsSource {
   async markets(): Promise<XoxnoMarketView[]> {
     if (!this.cached || this.now() - this.cached.at >= MARKETS_TTL_MS) this.cached = { at: this.now(), markets: await this.loadMarkets() };
     return this.cached.markets;
+  }
+
+  /** A loan against `amount` of an asset, for the route comparison. Empty when we have no market for it. */
+  async borrowOptions(assetId: string, amount: bigint): Promise<BorrowOption[]> {
+    const m = (await this.markets()).find((x) => x.collateralAssetId === assetId);
+    if (!m) return [];
+    if (m.state === "disabled") throw badRequest("market_paused", "XOXNO has paused this market");
+    if (amount > BigInt(m.depositRoom)) throw badRequest("market_full", "XOXNO does not accept that much more of this collateral right now");
+    return [{ provider: "xoxno", marketId: m.marketId, aprPct: m.borrowAprPct, liquidationRatio: m.liquidationRatio,
+      availableLiquidity: BigInt(m.availableLiquidity), minCollateralValue: BigInt(m.minCollateralValue) }];
   }
 
   private listing(a: HubAsset) {

@@ -1,4 +1,4 @@
-import { pgTable, text, integer, jsonb, timestamp, uuid, unique } from "drizzle-orm/pg-core";
+import { index, pgTable, text, integer, jsonb, timestamp, uuid, unique } from "drizzle-orm/pg-core";
 
 export type RouteName = "buy" | "sell" | "borrow_templar" | "borrow_blend" | "redeem";
 export type RouteState = "live" | "unverified" | "disabled";
@@ -95,3 +95,11 @@ export const transactions = pgTable("transactions", {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/** What a signed-up user's portfolio was worth at a moment (portfolio/history.ts). Written only when every part was known. */
+export const portfolioSnapshots = pgTable("portfolio_snapshots", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  address: text("address").notNull(),
+  at: timestamp("at", { withTimezone: true }).notNull(),
+  value: text("value").notNull(), // USD with 7 decimals: assets plus collateral minus debt; below zero is possible
+}, (t) => [index("portfolio_snapshots_address_at").on(t.address, t.at)]);

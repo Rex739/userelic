@@ -51,6 +51,7 @@ export interface FlowStepView {
 export interface FlowView {
   id: string;
   type: FlowType;
+  provider: "templar" | "xoxno";
   status: "active" | "succeeded" | "failed";
   currentStep: number;
   steps: FlowStepView[];
@@ -163,7 +164,7 @@ export function toView(flow: FlowRow, steps: StepRow[], now: Date = new Date()):
     return typeof exp === "string" && Date.parse(exp) <= now.getTime() ? { ...signing, expired: true } : signing;
   };
   return {
-    id: flow.id, type: flow.type, status: flow.status, currentStep: flow.currentStep,
+    id: flow.id, type: flow.type, provider: (flow.params as FlowParams).provider ?? "templar", status: flow.status, currentStep: flow.currentStep,
     steps: steps.map((s) => ({
       position: s.position, kind: s.kind, status: s.status, description: s.description,
       ...(s.status === "awaiting_signature" && s.signing ? { signing: signingOf(s) } : {}),

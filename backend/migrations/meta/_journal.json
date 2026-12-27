@@ -22,6 +22,13 @@
       "when": 1797945884687,
       "tag": "0002_users",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798386270128,
+      "tag": "0003_portfolio_snapshots",
+      "breakpoints": true
     }
   ]
 }

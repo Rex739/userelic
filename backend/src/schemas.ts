@@ -77,6 +77,11 @@ export const TransactionsResponse = open({
   nextCursor: nullable(Type.String()),
 });
 
+export const PurchaseOptionsResponse = open({
+  provider: nullable(Type.String()), options: Type.Array(open({ code: Type.String(), min: Type.String(), decimals: Type.Integer() })),
+});
+export const PurchaseResponse = open({ url: Type.String() });
+export const HistoryResponse = open({ points: Type.Array(open({ at: Type.String(), value: Type.String() })), valueDecimals: Type.Integer() });
 export const CompareResponse = open({
   assetId: Type.String(), amount: Type.String(), navValueUsdc: nullable(Type.String()),
   routes: Type.Array(open({ kind: Type.String(), provider: Type.String(), available: Type.Boolean(), usdcOut: Type.String(), costUsdc: Type.String() })),

@@ -17,6 +17,7 @@ import { lendingRoutes } from "./routes/lending.ts";
 import { flowRoutes } from "./routes/flows.ts";
 import { swapRoutes } from "./routes/swap.ts";
 import { userRoutes } from "./routes/users.ts";
+import { purchaseRoutes } from "./routes/purchases.ts";
 import type { BorrowQuoteSource } from "./liquidity/compare.ts";
 import type { PositionsSource } from "./portfolio/service.ts";
 import type { PriceSource } from "./valuation/service.ts";
@@ -25,6 +26,7 @@ import { SoroswapClient } from "./providers/soroswap.ts";
 import { PrivyClient } from "./providers/privy.ts";
 import { BlendDiscovery } from "./providers/blend.ts";
 import { TemplarClient, TemplarPositionsSource } from "./providers/templar.ts";
+import { MoonPayClient } from "./providers/moonpay.ts";
 import { XoxnoClient } from "./providers/xoxno.ts";
 import { AllPositions } from "./portfolio/positions.ts";
 
@@ -35,6 +37,7 @@ export interface Clients {
   xoxno?: XoxnoClient;
   blend?: BlendDiscovery;
   privy?: PrivyClient;
+  moonpay?: MoonPayClient;
   prices?: PriceSource; // createClients wires the Templar implementations on mainnet when a key is configured
   positions?: PositionsSource;
   borrow?: BorrowQuoteSource;
@@ -71,6 +74,7 @@ export function createClients(config: Config, fetchFn: FetchLike, db: Db): Clien
   }
   if (config.privyAppId && config.privyAppSecret)
     clients.privy = new PrivyClient(config.privyAppId, config.privyAppSecret, fetchFn);
+  if (config.moonpay) clients.moonpay = new MoonPayClient(config.network, config.moonpay, fetchFn);
   if (config.blendPools.length) clients.blend = new BlendDiscovery(config, stellar, db);
   return clients;
 }
@@ -151,6 +155,7 @@ export function buildApp(deps: Deps): FastifyInstance {
     scope.get("/v1/openapi.json", { schema: { hide: true } }, async () => app.swagger());
     healthRoutes(scope, deps);
     userRoutes(scope, deps);
+    purchaseRoutes(scope, deps);
     assetRoutes(scope, deps);
     swapRoutes(scope, deps);
     portfolioRoutes(scope, deps);

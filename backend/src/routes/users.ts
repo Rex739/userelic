@@ -7,7 +7,9 @@ import { users } from "../db/schema.ts";
 import { AppError, badRequest, conflict, notFound } from "../errors.ts";
 import { setupFeeView } from "../funding/setup-fee.ts";
 import { registry } from "../registry/service.ts";
-import { UsdcSetupResponse, UserResponse, WalletSetupResponse, WalletSubmitResponse, WithdrawResponse, responses } from "../schemas.ts";
+import { portfolioHistory } from "../portfolio/history.ts";
+import type { HistoryRange } from "../portfolio/history.ts";
+import { HistoryResponse, UsdcSetupResponse, UserResponse, WalletSetupResponse, WalletSubmitResponse, WithdrawResponse, responses } from "../schemas.ts";
 import { classicTx } from "../stellar/classic.ts";
 import { PASSPHRASE } from "../stellar/client.ts";
 import { viewOnlyUser } from "../view-only.ts";
@@ -20,6 +22,10 @@ const SubmitBody = Type.Object({ signedXdr: Type.String({ minLength: 1 }) });
 const WithdrawBody = Type.Object({
   assetId: Type.String(), amount: Type.String(), destination: Type.String(),
   memo: Type.Optional(Type.Object({ type: Type.Union([Type.Literal("text"), Type.Literal("id")]), value: Type.String() })),
+});
+
+const HistoryQuery = Type.Object({
+  range: Type.Union([Type.Literal("week"), Type.Literal("month"), Type.Literal("year"), Type.Literal("all")], { default: "month" }),
 });
 
 export function userRoutes(app: FastifyInstance, deps: Deps) {
@@ -50,6 +56,14 @@ export function userRoutes(app: FastifyInstance, deps: Deps) {
     const user = await find(privyUserId);
     if (!user) throw notFound("user_not_found", "no wallet yet; call POST /v1/me/wallet");
     return view(user);
+  });
+
+  // Only for the owner: unlike a balance, this cannot be looked up on the network.
+  app.get("/v1/me/portfolio/history", { schema: { querystring: HistoryQuery, response: responses(HistoryResponse) } }, async (req) => {
+    const { privyUserId } = await session(req);
+    const user = viewOnlyAddress ? undefined : await find(privyUserId);
+    if (!viewOnlyAddress && !user) throw notFound("user_not_found", "no wallet yet; call POST /v1/me/wallet");
+    return portfolioHistory(deps.db, user?.address ?? viewOnlyAddress!, (req.query as { range: HistoryRange }).range, deps.now());
   });
 
   // Sign-up. Safe to call on every login: it creates the wallet once and returns the same one afterwards.

@@ -23,9 +23,13 @@ export interface RouteOption {
 }
 
 export interface BorrowOption {
-  provider: "templar";
+  provider: "templar" | "xoxno";
   marketId: string;
-  maxBorrow: bigint;
+  /** The lender's own limit, when it is a figure of its own. Our 50% rule always applies as well. */
+  maxBorrow?: bigint;
+  /** USD with 7 decimals: what a loan needs at least, and the most collateral that counts. */
+  minCollateralValue?: bigint;
+  maxCollateralValue?: bigint;
   aprPct: string;
   liquidationRatio: string;
   availableLiquidity: bigint;
@@ -66,17 +70,21 @@ export class LiquidityService {
   private swap: SwapService;
   private prices: PriceSource | undefined;
   private borrow: BorrowQuoteSource | undefined;
+  private xoxno: BorrowQuoteSource | undefined;
   private now: () => Date;
   private log: (msg: string, err: unknown) => void;
 
   constructor(o: {
-    config: Config; swap: SwapService; prices?: PriceSource; borrow?: BorrowQuoteSource;
+    config: Config; swap: SwapService; prices?: PriceSource;
+    /** Loans at Templar and at XOXNO. Leave one out while loans cannot be taken there. */
+    borrow?: BorrowQuoteSource; xoxno?: BorrowQuoteSource;
     now: () => Date; log?: (msg: string, err: unknown) => void;
   }) {
     this.config = o.config;
     this.swap = o.swap;
     this.prices = o.prices;
     this.borrow = o.borrow;
+    this.xoxno = o.xoxno;
     this.now = o.now;
     this.log = o.log ?? (() => {});
   }
@@ -93,9 +101,10 @@ export class LiquidityService {
     const borrowState = asset.capabilities.borrow_templar?.state ?? "unverified";
     // A disabled route is never offered, and its provider is not called.
     const DISABLED = Symbol("disabled");
-    const [sellR, borrowR] = await Promise.allSettled([
+    const [sellR, templarR, xoxnoR] = await Promise.allSettled([
       sellState === "disabled" ? Promise.resolve(DISABLED) : this.swap.quote(db, { assetId: asset.id, side: "sell", amount: input.amount }),
       borrowState === "disabled" ? Promise.resolve(DISABLED) : this.borrow ? this.borrow.borrowOptions(asset.id, amount) : Promise.resolve(undefined),
+      this.xoxno ? this.xoxno.borrowOptions(asset.id, amount) : Promise.resolve([]),
     ]);
 
     const routes: RouteOption[] = [];
@@ -116,34 +125,25 @@ export class LiquidityService {
       routes.push(this.unavailable("sell", "soroswap", reasonOf(sellR.reason), "instant", "medium", sellState));
     }
 
-    if (borrowR.status === "fulfilled" && borrowR.value === DISABLED) {
-      routes.push(this.unavailable("borrow", "templar", "route_disabled", "minutes", "medium", borrowState));
-    } else if (borrowR.status === "rejected") {
-      this.log("borrow options failed", borrowR.reason);
-      routes.push(this.unavailable("borrow", "templar", reasonOf(borrowR.reason), "minutes", "medium", borrowState));
-    } else if (borrowR.value === undefined) {
-      routes.push(this.unavailable("borrow", "templar", "not_configured", "minutes", "medium", borrowState));
-    } else if (nav === null) {
-      routes.push(this.unavailable("borrow", "templar", "nav_unavailable", "minutes", "medium", borrowState));
-    } else if ((borrowR.value as BorrowOption[]).length === 0) {
-      routes.push(this.unavailable("borrow", "templar", "no_market", "minutes", "medium", borrowState));
-    } else {
-      const policyCap = (nav * LTV_NUM) / LTV_DEN;
-      for (const o of borrowR.value as BorrowOption[]) {
-        let out = policyCap;
-        if (o.maxBorrow < out) out = o.maxBorrow;
-        if (o.availableLiquidity < out) out = o.availableLiquidity;
-        routes.push({
-          // Borrowing costs interest over an unknown term: the cost is not a number we can state (APR is in details).
-          kind: "borrow", provider: o.provider, available: true, usdcOut: out.toString(), costUsdc: "unknown",
-          settlement: "minutes", risk: "medium", state: borrowState,
-          details: {
-            marketId: o.marketId, aprPct: o.aprPct, liquidationRatio: o.liquidationRatio, ltvPolicyPct: "50",
-            maxBorrow: o.maxBorrow.toString(), availableLiquidity: o.availableLiquidity.toString(),
-          },
-        });
+    const unavailableLoan = (provider: string, reason: string, state: RouteState) =>
+      [this.unavailable("borrow", provider, reason, provider === "xoxno" ? "instant" : "minutes", "medium", state)];
+    const loans = (provider: BorrowOption["provider"], result: PromiseSettledResult<BorrowOption[] | undefined>, state: RouteState): RouteOption[] => {
+      if (result.status === "rejected") {
+        this.log(`${provider} borrow options failed`, result.reason);
+        return unavailableLoan(provider, reasonOf(result.reason), state);
       }
-    }
+      if (result.value === undefined) return unavailableLoan(provider, "not_configured", state);
+      if (!result.value.length) return unavailableLoan(provider, "no_market", state);
+      if (nav === null) return unavailableLoan(provider, "nav_unavailable", state);
+      return result.value.flatMap((o) => this.loan(o, nav, state) ?? unavailableLoan(provider, "below_minimum_collateral", state));
+    };
+    const templar = templarR.status === "fulfilled" && templarR.value === DISABLED
+      ? unavailableLoan("templar", "route_disabled", borrowState)
+      : loans("templar", templarR as PromiseSettledResult<BorrowOption[] | undefined>, borrowState);
+    const xoxno = loans("xoxno", xoxnoR, "unverified");
+    const offered = [...templar, ...xoxno].filter((r) => r.available);
+    // With no loan to offer, one route says why. XOXNO's reason comes first unless it simply has no market for this asset.
+    routes.push(...(offered.length ? offered : xoxno[0]!.unavailableReason === "no_market" ? templar : xoxno));
 
     routes.push({
       ...this.unavailable("redeem", "issuer", "no_verified_redemption_api", "days", "low", asset.capabilities.redeem?.state ?? "unverified"),
@@ -151,6 +151,23 @@ export class LiquidityService {
     });
 
     return { assetId: asset.id, amount: amount.toString(), navValueUsdc: nav === null ? null : nav.toString(), routes: rankRoutes(routes) };
+  }
+
+  /** Undefined when the holding is worth less than the lender's minimum. */
+  private loan(o: BorrowOption, nav: bigint, state: RouteState): RouteOption | undefined {
+    if (o.minCollateralValue !== undefined && nav < o.minCollateralValue) return undefined;
+    const least = (...v: (bigint | undefined)[]) => v.reduce<bigint>((a, b) => (b !== undefined && b < a ? b : a), nav);
+    const out = least((least(o.maxCollateralValue) * LTV_NUM) / LTV_DEN, o.maxBorrow, o.availableLiquidity);
+    return {
+      // Borrowing costs interest over an unknown term: the cost is not a number we can state (APR is in details).
+      kind: "borrow", provider: o.provider, available: true, usdcOut: out.toString(), costUsdc: "unknown",
+      settlement: o.provider === "xoxno" ? "instant" : "minutes", risk: "medium", state,
+      details: {
+        marketId: o.marketId, aprPct: o.aprPct, liquidationRatio: o.liquidationRatio, ltvPolicyPct: "50", availableLiquidity: o.availableLiquidity.toString(),
+        ...(o.maxBorrow !== undefined ? { maxBorrow: o.maxBorrow.toString() } : {}),
+        ...(o.maxCollateralValue !== undefined ? { maxCollateralValue: o.maxCollateralValue.toString() } : {}),
+      },
+    };
   }
 
   private unavailable(kind: RouteOption["kind"], provider: string, reason: string,

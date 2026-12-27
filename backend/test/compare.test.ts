@@ -180,3 +180,21 @@ test("a disabled borrow_templar capability is route_disabled and the borrow sour
   assert.equal(bo.unavailableReason, "route_disabled");
   assert.equal(called, 0);
 });
+
+test("a XOXNO loan is offered next to Templar's, on half of at most the collateral we allow", async () => {
+  const xoxno = (o: Partial<BorrowOption> = {}): any => ({ async borrowOptions() {
+    return [{ provider: "xoxno", marketId: "x1", aprPct: "3.06", liquidationRatio: "1.4286", availableLiquidity: 10n ** 15n, minCollateralValue: 5_000_000n, ...o }];
+  } });
+  const loans = async (extra: Record<string, unknown>, config = mainnet) => {
+    const ff = fakeFetch({ [QUOTE_KEY]: () => fx("quote-sell") });
+    const app = await testApp({ config, fetch: ff, now: () => NOW, clients: { stellar: new StellarClient(config, ff), soroswap: new SoroswapClient(config, ff), prices: prices("1"), ...extra } });
+    return (await post(app, { assetId: JAAA, amount: ONE.toString() })).json().routes.filter((x: any) => x.kind === "borrow")
+      .map((x: any) => [x.provider, x.available, x.usdcOut, x.unavailableReason]);
+  };
+  assert.deepEqual(await loans({ xoxno: xoxno() }), [["xoxno", true, "5000000", undefined]]); // Templar has no key here
+  assert.deepEqual((await loans({ xoxno: xoxno(), borrow: borrowSrc({}) })).map((x: any) => x[0]).sort(), ["templar", "xoxno"]);
+  assert.deepEqual(await loans({ xoxno: xoxno() }, { ...mainnet, xoxnoMaxDeposit: 4_000_000n }), [["xoxno", true, "2000000", undefined]]);
+  assert.deepEqual(await loans({ xoxno: xoxno({ minCollateralValue: 20_000_000n }) }), [["xoxno", false, "0", "below_minimum_collateral"]]);
+  assert.deepEqual(await loans({ xoxno: xoxno() }, { ...mainnet, xoxnoMaxDeposit: 0n }), [["templar", false, "0", "not_configured"]]);
+  assert.deepEqual(await loans({ xoxno: { async borrowOptions() { return []; } } }), [["templar", false, "0", "not_configured"]]);
+});

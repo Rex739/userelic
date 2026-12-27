@@ -69,6 +69,15 @@ export const OPERATIONS: Record<string, OperationDoc> = {
     description: "Call after every login. The first call creates the user's one Stellar wallet; later calls return the same one.\n\n`wallet.status`: `activating` (being opened on the network, poll `GET /v1/me`), `active`, `unfunded` (waiting for the user to send XLM to `wallet.address`, because the platform does not open accounts or cannot pay for it right now; it turns `active` by itself once the money arrives) or `view_only`.",
   },
   "GET /v1/me": { tag: "Wallet", auth: true, summary: "The signed-in user", description: "404 `user_not_found` before the first `POST /v1/me/wallet`." },
+  "GET /v1/me/portfolio/history": {
+    tag: "Portfolio", auth: true, summary: "How the portfolio's value changed",
+    description: "Oldest first. `value` is US dollars with 7 decimals: assets plus collateral minus loans, without XLM; it can be negative. Values are recorded about every 6 hours from the day the wallet is opened, and only when every part of the value is known, so there can be gaps. `year` and `all` have one point a day. Deposits and withdrawals change the value too: this is not a return.",
+  },
+  "GET /v1/purchases": { tag: "Wallet", summary: "What can be bought by card or bank", description: "`provider` is `null` when this server does not offer it. `min` is the smallest amount of the asset; the provider may also have a minimum payment." },
+  "POST /v1/me/purchase": {
+    tag: "Wallet", auth: true, summary: "Start a card or bank payment", example: { code: "USDC" },
+    description: "Returns the provider's payment page for this user's wallet. Call it from the user's own device right before opening the page: it only opens from the same IP address. USDC needs a wallet that accepts it (`usdc_not_ready` otherwise); XLM can also open a new wallet.",
+  },
   "POST /v1/me/wallet/usdc": { tag: "Wallet", auth: true, summary: "Prepare the wallet to receive USDC", description: "A Stellar wallet must accept USDC once before it can receive any. Returns `ready: true` when nothing is needed, otherwise a transaction to sign. Call this before showing a deposit address." },
   "POST /v1/me/wallet/usdc/submit": { tag: "Wallet", auth: true, summary: "Submit the signed USDC setup", example: { signedXdr: "AAAAAg…" } },
   "POST /v1/me/wallet/setup": {
