@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatShare, formatUnits, formatUsd, parseUnits, unitsToDecimal } from "./money";
+import { formatShare, formatUnits, formatUsd, parseUnits, unitsToDecimal, formatSignedUsd } from "./money";
 
 describe("parseUnits", () => {
   it.each([["1.5", 7, 15000000n], ["0.0000001", 7, 1n], [" 2 ", 7, 20000000n], [".5", 1, 5n], ["3.", 0, 3n], ["1", 18, 10n ** 18n]])(
@@ -25,5 +25,14 @@ describe("formatting", () => {
   it("formats shares", () => {
     expect(formatShare(1n, 3n)).toBe("33.3%");
     expect(formatShare(0n, 0n)).toBe("—");
+  });
+});
+
+describe("formatSignedUsd", () => {
+  it("shows losses, and gains when asked", () => {
+    expect(formatSignedUsd(-15_000_000n, 7)).toBe("−$1.50");
+    expect(formatSignedUsd(15_000_000n, 7)).toBe("$1.50");
+    expect(formatSignedUsd(15_000_000n, 7, { plus: true })).toBe("+$1.50");
+    expect(formatSignedUsd(0n, 7, { plus: true })).toBe("$0.00");
   });
 });

@@ -10,6 +10,7 @@ import { Card } from "@/components/ui/card";
 import { formatUnits, formatUsd, parseUnits, unitsToDecimal } from "@/lib/money";
 import type { Asset } from "@/services/api/assets";
 import type { LendingAction, LendingPosition } from "@/services/api/lending";
+import { lenders } from "../lib/lenders";
 import { fullRepayment, safetyMarginPct, withdrawable } from "../lib/loan-math";
 
 interface LoanCardProps {
@@ -40,6 +41,9 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
   const unit = repaying ? cash : asset;
   const decimals = repaying ? position.debt.decimals : position.collateral.decimals;
   const max = repaying ? fullRepayment(debt) : withdrawable(collateral, collateralValue, debtValue, debt);
+  const direct = position.provider === "xoxno"; // on Stellar itself: no transfer, and nothing is left in between
+  // XOXNO takes what is owed and returns the rest, so a wallet that covers just the debt can clear it.
+  const most = max !== undefined && repaying && direct && cashBalance !== undefined && cashBalance >= debt && cashBalance < max ? cashBalance : max;
   const amount = parseUnits(text, decimals);
   const error = text && !amount ? "Enter a valid amount."
     : amount && max !== undefined && amount > max ? `The most you can ${repaying ? "repay" : "take back"} is ${formatUnits(max, decimals)} ${unit.code}.`
@@ -49,7 +53,7 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
 
   return (
     <Card className="overview-card grid content-start gap-4 text-sm">
-      <AssetLabel code={asset.code} detail="Collateral for your loan" />
+      <AssetLabel code={asset.code} detail={`Collateral with ${lenders[position.provider].name}`} />
       <DetailList rows={[
         ["You owe", `${formatUnits(debt, position.debt.decimals)} ${cash.code}`],
         ["Collateral", `${formatUnits(collateral, position.collateral.decimals)} ${asset.code}${collateralValue === null ? "" : ` (${formatUsd(collateralValue, valueDecimals)})`}`],
@@ -67,12 +71,12 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
         }}>
           <AmountField label={repaying ? "You repay" : "You take back"} code={unit.code} decimals={decimals} value={text} onChange={setText} balance={repaying ? cashBalance : undefined} error={error} disabled={busy} />
           {max !== undefined && max > 0n && (
-            <button type="button" className="view-link cursor-pointer justify-self-start" disabled={busy} onClick={() => setText(unitsToDecimal(max, decimals))}>
+            <button type="button" className="view-link cursor-pointer justify-self-start" disabled={busy} onClick={() => setText(unitsToDecimal(most ?? max, decimals))}>
               {repaying ? "Repay everything" : `Take back the most possible (${formatUnits(max, decimals)} ${asset.code})`}
             </button>
           )}
-          {!repaying && <p className="text-muted-foreground">Transfer fee: {withdrawFee === undefined ? "shown before you confirm" : `${formatUnits(withdrawFee, decimals)} ${asset.code}`}.</p>}
-          {repaying && <p className="text-muted-foreground">Repaying everything sends 0.1% extra to cover interest added on the way. Anything left over stays in your lending account, and you can send it back.</p>}
+          {!repaying && !direct && <p className="text-muted-foreground">Transfer fee: {withdrawFee === undefined ? "shown before you confirm" : `${formatUnits(withdrawFee, decimals)} ${asset.code}`}.</p>}
+          {repaying && <p className="text-muted-foreground">Repaying everything sends 0.1% extra to cover interest added on the way. {direct ? "What is not needed comes back to your wallet." : "Anything left over stays in your lending account, and you can send it back."}</p>}
           {!repaying && max === undefined && <Notice>There is no current price for {asset.code}, so repay the loan before taking collateral back.</Notice>}
           <Button type="submit" disabled={!ready}>{open ? (repaying ? "Repay loan" : "Take back collateral") : "Not open yet"}</Button>
         </form>

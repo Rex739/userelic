@@ -6,7 +6,7 @@ import { runFlow, type FlowActions } from "./run-flow";
 const tx = { kind: "stellar_tx" as const, xdr: "x", networkPassphrase: "p", description: "send" };
 const message = { kind: "sep53_message" as const, message: "m", description: "approve" };
 const flow = (step: Partial<FlowStep>, over: Partial<LendingFlow> = {}): LendingFlow => ({
-  id: "f", type: "borrow", status: "active", currentStep: 1, steps: [{ position: 1, kind: "prepare", status: "pending", description: "step", ...step }], ...over,
+  id: "f", provider: "templar", type: "borrow", status: "active", currentStep: 1, steps: [{ position: 1, kind: "prepare", status: "pending", description: "step", ...step }], ...over,
 });
 const waiting = (signing: FlowStep["signing"]) => flow({ status: "awaiting_signature", signing });
 const done = flow({ status: "succeeded" }, { status: "succeeded" });
@@ -44,6 +44,7 @@ describe("runFlow", () => {
     const failed: FlowStep = { position: 2, kind: "ua_sign", status: "failed", description: "", error: { code: "x", message: "no liquidity" } };
     const after = (kind: string, position: number) => ({ ...flow({}, { status: "failed" as const }), steps: [{ position, kind, status: "succeeded" as const, description: "" }, failed] });
     await expect(runFlow(after("stellar_tx", 0), setup(), 0n)).rejects.toThrow("no liquidity. Part of it had already gone through");
+    await expect(runFlow({ ...after("stellar_tx", 0), provider: "xoxno" }, setup(), 0n)).rejects.toThrow("no liquidity. Your collateral had already been deposited");
     await expect(runFlow(after("ua_sign", 1), setup(), 0n)).rejects.toThrow("send it back to your wallet");
     await expect(runFlow(after("ua_sign", 0), setup(), 0n)).rejects.toThrow("No money was moved");
   });

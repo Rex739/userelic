@@ -27,7 +27,8 @@ export const guideSteps: { title: string; points: string[] }[] = [
     title: "Cash out",
     points: [
       "Liquidity compares what you would get for an investment, and how long it takes.",
-      "Sell for USDC, then withdraw it from the Wallet page to another Stellar address.",
+      "Sell for USDC, or borrow USDC against some investments and keep them. A loan costs interest, and your investment is sold if its value falls too far.",
+      "To take money out, withdraw USDC from the Wallet page to another Stellar address.",
     ],
   },
   {
