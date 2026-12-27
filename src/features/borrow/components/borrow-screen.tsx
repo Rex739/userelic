@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Notice } from "@/components/shared/notice";
 import { PageContent } from "@/components/shared/page-content";
 import { QueryState } from "@/components/shared/query-state";
@@ -20,7 +22,8 @@ import { BorrowForm } from "./borrow-form";
 import { FlowProgress } from "./flow-progress";
 import { IdleFundsCard } from "./idle-funds-card";
 import { LoanCard } from "./loan-card";
-import { MarketCard } from "./market-card";
+import { MarketTable } from "./market-table";
+import { OtherMarkets } from "./other-markets";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -31,12 +34,12 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-interface LoansProps { offers: Offer[]; assets: Asset[]; cash: Asset; open: boolean; address: string }
+interface LoansProps { offers: Offer[]; assets: Asset[]; cash: Asset; open: boolean; address: string; marketId?: string }
 
-function Loans({ offers, assets, cash, open, address }: LoansProps) {
+function Loans({ offers, assets, cash, open, address, marketId }: LoansProps) {
+  const router = useRouter();
   const portfolio = usePortfolio();
   const { run, cancel, flow, reset } = useLendingFlow(address);
-  const [chosen, setChosen] = useState<string>();
 
   const assetOf = (assetId: string | undefined) => assets.find(({ id }) => id === assetId);
   const marketOf = (marketId: string) => offers.find(({ market }) => market.marketId === marketId)?.market;
@@ -48,14 +51,14 @@ function Loans({ offers, assets, cash, open, address }: LoansProps) {
     reset();
     run.mutate({ action, agreedFee: BigInt(feeOf(returned) ?? "0") }, { onSuccess });
   };
-  const choose = (marketId: string) => { reset(); setChosen(marketId); };
+  const choose = (id: string) => { reset(); router.push(`/borrow/${encodeURIComponent(id)}`); };
 
   return (
     <QueryState query={portfolio} loading="Loading your balances…">{(summary) => {
       const { loans, openFlows, idleFunds } = summary;
       const unfinished = flow ?? openFlows[0];
       const busy = run.isPending || cancel.isPending || unfinished?.status === "active";
-      const offer = offers.find(({ market }) => market.marketId === chosen);
+      const offer = offers.find(({ market }) => market.marketId === marketId);
       const cashHolding = summary.rows.find((row) => row.isCash);
       const cashBalance = cashHolding ? (cashHolding.amount === null ? undefined : BigInt(cashHolding.amount)) : 0n;
       const fee = run.error instanceof FeeNotAgreed ? run.error : undefined;
@@ -70,7 +73,7 @@ function Loans({ offers, assets, cash, open, address }: LoansProps) {
           {!unfinished && run.error && <Notice tone="error" className="mb-6">{errorMessage(run.error)}</Notice>}
           {open && (loans === null || idleFunds === null) && <Notice tone="error" className="mb-6">We could not read your lending account right now. This does not mean it is empty.</Notice>}
           {/* While an action runs, its money passes through the lending account and is not left over. */}
-          {!busy && !!idleFunds?.length && (
+          {!marketId && !busy && !!idleFunds?.length && (
             <Section title="Left in your lending account">
               {idleFunds.map((funds) => {
                 const asset = assetOf(funds.assetId);
@@ -82,7 +85,7 @@ function Loans({ offers, assets, cash, open, address }: LoansProps) {
               })}
             </Section>
           )}
-          {!!loans?.length && (
+          {!marketId && !!loans?.length && (
             <Section title="Your loans">
               {loans.map((position) => {
                 const asset = assetOf(position.collateralAssetId);
@@ -94,34 +97,39 @@ function Loans({ offers, assets, cash, open, address }: LoansProps) {
             </Section>
           )}
           {offer && !unfinished && (
-            <BorrowForm key={chosen} offer={offer} summary={summary} position={loans?.find(({ marketId }) => marketId === chosen)}
-              idle={idleFunds?.find(({ assetId }) => assetId === offer.asset.id)} open={open && loans !== null && idleFunds !== null} busy={busy}
-              onSubmit={(action) => start(action, cash.id, () => setChosen(undefined))} onCancel={() => setChosen(undefined)} />
+            <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
+              <BorrowForm key={marketId} offer={offer} summary={summary} position={loans?.find((position) => position.marketId === marketId)}
+                idle={idleFunds?.find(({ assetId }) => assetId === offer.asset.id)} open={open && loans !== null && idleFunds !== null} busy={busy}
+                onSubmit={(action) => start(action, cash.id, () => router.push("/borrow"))} onCancel={() => router.push("/borrow")} />
+              <OtherMarkets offers={offers} marketId={offer.market.marketId} />
+            </div>
           )}
-          <Section title="What you can borrow against">
-            {offers.map((item) => <MarketCard key={item.market.marketId} offer={item} onChoose={() => choose(item.market.marketId)} />)}
-          </Section>
+          {marketId && !offer && <Notice>That borrowing market is unavailable. <Link className="view-link" href="/borrow">View borrowing markets</Link></Notice>}
+          {!marketId && <section className="mb-8">
+            <h2 className="mb-3 font-semibold">What you can borrow against</h2>
+            <MarketTable offers={offers} onChoose={choose} />
+          </section>}
         </>
       );
     }}</QueryState>
   );
 }
 
-export function BorrowScreen() {
+export function BorrowScreen({ marketId }: { marketId?: string }) {
   const markets = useMarkets();
   const assets = useAssets();
   const wallet = useWallet();
   const cash = assets.data?.find(({ code }) => code === CASH_CODE);
   return (
-    <PageContent title="Borrow" heading="Borrow without selling" description="Use an investment as security and receive USDC.">
+    <PageContent title="Borrow">
       <QueryState query={markets} loading="Loading loan markets…">{({ markets: list, borrowingOpen }) => (
         <QueryState query={wallet} loading="Loading your wallet…">{({ wallet: { address, status } }) => {
           const offers = cash ? toOffers(list, assets.data ?? [], cash) : [];
           if (!cash || !offers.length) return <Notice>There are no loan markets to show right now.</Notice>;
           return (
             <>
-              {!borrowingOpen && <Notice className="mb-6">Borrowing is not open yet. The rates below are live.</Notice>}
-              <Loans key={address} offers={offers} assets={assets.data ?? []} cash={cash} open={borrowingOpen && status === "active"} address={address} />
+              {!borrowingOpen && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " The rates below are live."}</Notice>}
+              <Loans key={address} offers={offers} assets={assets.data ?? []} cash={cash} open={borrowingOpen && status === "active"} address={address} marketId={marketId} />
             </>
           );
         }}</QueryState>

@@ -31,11 +31,11 @@ export function SetupPanel({ setup, pending, error, onFinish }: { setup: WalletS
         </>
       ) : (
         <>
-          <p>Your wallet is open. Turn on USDC once so it can receive it. Until then, USDC sent to it is rejected.</p>
+          <p>Your wallet is open. Enable USDC once to allow your wallet to receive it. Until then, USDC transfers to your wallet will be rejected.</p>
           {setup.convert !== "0" && <Notice>There is no fair price for your XLM right now. You can convert it later.</Notice>}
         </>
       )}
-      <Button disabled={pending} onClick={onFinish}>{pending ? "Working on it…" : step === "convert" ? "Convert to USDC" : "Turn on USDC"}</Button>
+      <Button disabled={pending} onClick={onFinish}>{pending ? "Working on it…" : step === "convert" ? "Convert to USDC" : "Enable USDC"}</Button>
       {!!error && <Notice tone="error">{errorMessage(error)}</Notice>}
     </div>
   );

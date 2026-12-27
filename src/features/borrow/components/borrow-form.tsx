@@ -78,7 +78,7 @@ export function BorrowForm({ offer: { market, asset, cash }, summary, position, 
           The interest rate changes over time. If {asset.code} loses too much value, it is sold to repay your loan. Loans are provided by Templar on the NEAR network.
         </Notice>
         {balance === 0n && !position && <Notice>You do not own any {asset.code} yet. <Link className="view-link" href={`/explore/${asset.contractId}`}>Buy {asset.code}</Link></Notice>}
-        {!canReceive && <Notice>Turn on USDC first, so you can receive the loan. <Link className="view-link" href="/wallet">Open wallet</Link></Notice>}
+        {!canReceive && <Notice>Enable USDC in your wallet to receive the loan. <Link className="view-link" href="/wallet">Open wallet</Link></Notice>}
         <div className="flex gap-2">
           <Button type="submit" size="lg" disabled={!ready}>{open ? "Borrow USDC" : "Borrowing is not open yet"}</Button>
           <Button type="button" size="lg" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
