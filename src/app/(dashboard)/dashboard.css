@@ -112,3 +112,23 @@
 @media (prefers-reduced-motion: reduce) {
   .app-layout, .sidebar-header, .sidebar-toggle, .sidebar-header .login-brand > span, .app-nav-link span, .sidebar-sign-out button span { transition: none; }
 }
+
+.header-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.header-search { position: relative; width: min(320px, 30vw); }
+.header-search form { display: flex; align-items: center; gap: 10px; padding: 0 13px; border: 1px solid #e9e6f0; border-radius: 12px; background: #fff; color: #9690a5; }
+.header-search form:focus-within { border-color: #6c4de6; box-shadow: 0 0 0 3px rgba(108,77,230,.13); }
+.header-search input { height: 42px; padding: 0; border: 0; box-shadow: none; font-size: 13px; }
+.header-search input:focus-visible { border: 0; box-shadow: none; }
+.header-search-results, .header-notifications { z-index: 30; border: 1px solid #e9e6f0; border-radius: 12px; background: #fff; box-shadow: 0 12px 32px rgba(36,23,67,.12); }
+.header-search-results { position: absolute; top: calc(100% + 8px); right: 0; left: 0; overflow: hidden; }
+.header-search-results a { display: grid; gap: 2px; padding: 10px 14px; font-size: 13px; }
+.header-search-results a:hover, .header-search-results a:focus-visible { background: #f6f3ff; outline: none; }
+.header-search-results a span, .header-search-results p, .header-notifications p { color: #777185; font-size: 12px; }
+.header-search-results p { padding: 14px; }
+.header-icon-button, .header-avatar { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; border: 1px solid #e9e6f0; border-radius: 12px; background: #fff; color: #625e72; }
+.header-icon-button:hover, .header-avatar:hover { background: #f6f3ff; color: #6c4de6; }
+.header-icon-button:focus-visible, .header-avatar:focus-visible { outline: 2px solid #6c4de6; outline-offset: 2px; }
+.header-avatar { border-radius: 50%; background: #eee9ff; color: #6645e7; font-weight: 600; }
+.header-notifications { width: 260px; padding: 16px; }
+.header-notifications h2 { margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+@media (max-width: 767px) { .header-actions { display: none; } }
