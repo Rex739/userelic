@@ -15,6 +15,7 @@ import { formatUnits, formatUsd, parseUnits } from "@/lib/money";
 import type { IdleFunds, LendingAction, LendingPosition } from "@/services/api/lending";
 import { borrowLimit, MAX_LTV_PCT, safetyMarginPct, valueOf, yearlyInterest } from "../lib/loan-math";
 import type { Offer } from "../lib/offers";
+import { personalCapacity } from "../lib/personal-capacity";
 
 interface BorrowFormProps {
   offer: Offer;
@@ -25,17 +26,20 @@ interface BorrowFormProps {
   idle: IdleFunds | undefined;
   open: boolean;
   busy: boolean;
+  unavailableReason?: string;
+  marketName: string;
   onSubmit: (action: LendingAction) => void;
   onCancel: () => void;
 }
 
-export function BorrowForm({ offer: { market, asset, cash }, summary, position, idle, open, busy, onSubmit, onCancel }: BorrowFormProps) {
+export function BorrowForm({ offer: { market, asset, cash }, summary, position, idle, open, busy, unavailableReason, marketName, onSubmit, onCancel }: BorrowFormProps) {
   const form = useForm({ resolver: zodResolver(z.object({ collateral: amountField(asset.decimals, { optional: true }), borrow: amountField(cash.decimals) })), defaultValues: { collateral: "", borrow: "" }, mode: "onChange" });
   const collateralText = useWatch({ control: form.control, name: "collateral" });
   const borrowText = useWatch({ control: form.control, name: "borrow" });
   const setCollateralText = (value: string) => form.setValue("collateral", value, { shouldValidate: true });
   const setBorrowText = (value: string) => form.setValue("borrow", value, { shouldValidate: true });
 
+  const capacity = personalCapacity({ market, asset, cash, canDeposit: !!market.collateralBridge }, summary);
   const holding = idle ?? summary.rows.find((row) => row.assetId === asset.id);
   const balance = holding ? (holding.amount === null ? undefined : BigInt(holding.amount)) : 0n;
   const canReceive = summary.rows.some((row) => row.isCash);
@@ -65,7 +69,11 @@ export function BorrowForm({ offer: { market, asset, cash }, summary, position, 
       <form className="grid gap-4 text-sm" onSubmit={form.handleSubmit(() => {
         if (ready) onSubmit({ type: "borrow", marketId: market.marketId, borrowAmount: borrow.toString(), ...(collateral ? { collateralAmount: collateral.toString(), ...(idle ? { fromAccount: true } : {}) } : {}) });
       })}>
-        <CardTitle>Borrow against {asset.code}</CardTitle>
+        <CardTitle>Borrow against {marketName}</CardTitle>
+        <p className="text-sm text-muted-foreground">{market.borrowAprPct === null ? "Interest rate unknown" : `${Number(market.borrowAprPct).toFixed(2)}% interest per year`}</p>
+        <p className="text-muted-foreground">Market liquidity: {market.availableLiquidity === null ? "Unknown" : formatUsd(market.availableLiquidity, cash.decimals)}{capacity !== undefined && <> · Your estimated capacity: {formatUsd(capacity, cash.decimals)}</>}</p>
+        <p className="text-xs text-muted-foreground">Estimate based on your current collateral and debt. Actual borrowing may be lower.</p>
+        {unavailableReason && <Notice>{unavailableReason}</Notice>}
         <AmountField label={idle ? "Collateral, from your lending account" : position ? "Collateral to add (optional)" : "Collateral"} code={asset.code} decimals={asset.decimals} value={collateralText} onChange={setCollateralText} balance={balance} error={collateralError} disabled={busy} />
         <AmountField label="You borrow" code={cash.code} decimals={cash.decimals} value={borrowText} onChange={setBorrowText} error={borrowError} disabled={busy} />
         {!priced && <Notice>There is no current price for {asset.code}, so we cannot work out a safe loan. Please try again later.</Notice>}
@@ -83,7 +91,7 @@ export function BorrowForm({ offer: { market, asset, cash }, summary, position, 
         {balance === 0n && !position && <Notice>You do not own any {asset.code} yet. <Link className="view-link" href={`/explore/${asset.contractId}`}>Buy {asset.code}</Link></Notice>}
         {!canReceive && <Notice>Enable USDC in your wallet to receive the loan. <Link className="view-link" href="/wallet">Open wallet</Link></Notice>}
         <div className="flex gap-2">
-          <Button type="submit" size="lg" disabled={!ready}>{open ? "Borrow USDC" : "Borrowing is not open yet"}</Button>
+          <Button type="submit" size="lg" disabled={!ready}>{open ? "Borrow USDC" : unavailableReason ?? "Borrowing unavailable"}</Button>
           <Button type="button" size="lg" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
         </div>
       </form>

@@ -16,6 +16,8 @@ import type { Asset } from "@/services/api/assets";
 import type { LendingAction } from "@/services/api/lending";
 import { useLendingFlow } from "../hooks/use-lending-flow";
 import { useMarkets } from "../hooks/use-markets";
+import { marketLabel } from "../lib/market-label";
+import { marketStatus } from "../lib/market-status";
 import { toOffers, type Offer } from "../lib/offers";
 import { FeeNotAgreed } from "../lib/run-flow";
 import { BorrowForm } from "./borrow-form";
@@ -34,9 +36,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-interface LoansProps { offers: Offer[]; assets: Asset[]; cash: Asset; open: boolean; address: string; marketId?: string }
+interface LoansProps { offers: Offer[]; assets: Asset[]; cash: Asset; open: boolean; borrowingOpen: boolean; address: string; marketId?: string }
 
-function Loans({ offers, assets, cash, open, address, marketId }: LoansProps) {
+function Loans({ offers, assets, cash, open, borrowingOpen, address, marketId }: LoansProps) {
   const router = useRouter();
   const portfolio = usePortfolio();
   const { run, cancel, flow, reset } = useLendingFlow(address);
@@ -98,8 +100,9 @@ function Loans({ offers, assets, cash, open, address, marketId }: LoansProps) {
           )}
           {offer && !unfinished && (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
-              <BorrowForm key={marketId} offer={offer} summary={summary} position={loans?.find((position) => position.marketId === marketId)}
-                idle={idleFunds?.find(({ assetId }) => assetId === offer.asset.id)} open={open && loans !== null && idleFunds !== null} busy={busy}
+              <BorrowForm key={marketId} offer={offer} marketName={marketLabel(offer, offers)} summary={summary} position={loans?.find((position) => position.marketId === marketId)}
+                idle={idleFunds?.find(({ assetId }) => assetId === offer.asset.id)} open={open && !marketStatus(offer, borrowingOpen) && loans !== null && idleFunds !== null} busy={busy}
+                unavailableReason={marketStatus(offer, borrowingOpen) ? "Borrowing is currently unavailable" : !open ? "Open your wallet to borrow" : loans === null || idleFunds === null ? "Lending account unavailable" : undefined}
                 onSubmit={(action) => start(action, cash.id, () => router.push("/borrow"))} onCancel={() => router.push("/borrow")} />
               <OtherMarkets offers={offers} marketId={offer.market.marketId} />
             </div>
@@ -107,7 +110,8 @@ function Loans({ offers, assets, cash, open, address, marketId }: LoansProps) {
           {marketId && !offer && <Notice>That borrowing market is unavailable. <Link className="view-link" href="/borrow">View borrowing markets</Link></Notice>}
           {!marketId && <section className="mb-8">
             <h2 className="mb-3 font-semibold">What you can borrow against</h2>
-            <MarketTable offers={offers} onChoose={choose} />
+            <p className="mb-3 text-sm text-muted-foreground">Your estimated capacity uses your current collateral and debt, subject to market liquidity and eligibility. An estimate appears when the required data is available; actual borrowing may be lower.</p>
+            <MarketTable offers={offers} summary={summary} onChoose={choose} />
           </section>}
         </>
       );
@@ -128,8 +132,8 @@ export function BorrowScreen({ marketId }: { marketId?: string }) {
           if (!cash || !offers.length) return <Notice>There are no loan markets to show right now.</Notice>;
           return (
             <>
-              {!borrowingOpen && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " The rates below are live."}</Notice>}
-              <Loans key={address} offers={offers} assets={assets.data ?? []} cash={cash} open={borrowingOpen && status === "active"} address={address} marketId={marketId} />
+              {!borrowingOpen && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " Market rates are shown for reference."}</Notice>}
+              <Loans key={address} offers={offers} assets={assets.data ?? []} cash={cash} open={borrowingOpen && status === "active"} borrowingOpen={borrowingOpen} address={address} marketId={marketId} />
             </>
           );
         }}</QueryState>
