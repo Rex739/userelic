@@ -13,14 +13,14 @@ export const guideSteps: { title: string; points: string[] }[] = [
     title: "Open your wallet",
     points: [
       `Send at least ${FIRST_DEPOSIT_XLM} XLM to the address on the Wallet page. You can buy XLM on most exchanges.`,
-      `Then approve once: this turns on USDC, the digital dollar you invest with, and converts the XLM you can spare. About ${FIRST_DEPOSIT_XLM} XLM stays in your wallet for network costs.`,
+      `Then approve once: this turns on USDC, the digital dollar you invest with, and converts the XLM you can spare. The ${FIRST_DEPOSIT_XLM} XLM setup amount is a userelic requirement, not a universal Stellar minimum. The wallet setup screen shows the reserve and fee buffer. Unused XLM remains in your wallet, but XLM withdrawals are not currently available here.`,
     ],
   },
   {
     title: "Invest",
     points: [
       "Choose an asset in Explore and enter how much USDC to invest.",
-      "You see the price before you approve anything. Your investments then appear in Portfolio.",
+      "You see the price before you approve anything. Your investments then appear in Overview.",
     ],
   },
   {

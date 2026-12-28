@@ -1,5 +1,5 @@
-import { PortfolioScreen } from "@/features/portfolio/components/portfolio-screen";
+import { redirect } from "next/navigation";
 
 export default function PortfolioPage() {
-  return <PortfolioScreen />;
+  redirect("/overview");
 }

@@ -2,6 +2,7 @@ import { useId } from "react";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { formatUnits, unitsToDecimal } from "@/lib/money";
+import { decimalInput } from "@/lib/validation/numeric-input";
 
 interface AmountFieldProps {
   label: string;
@@ -22,7 +23,7 @@ export function AmountField({ label, code, decimals, value, onChange, balance, e
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <div className="relative">
         <Input id={id} inputMode="decimal" autoComplete="off" placeholder="0.00" className="pr-20 tabular-numbers" value={value} disabled={disabled}
-          aria-invalid={!!error} aria-describedby={`${id}-help`} onChange={(event) => onChange(event.target.value.replace(",", "."))} />
+          aria-invalid={!!error} aria-describedby={`${id}-help`} onChange={(event) => { const next = decimalInput(event.target.value); if (next !== undefined) onChange(next); }} />
         <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground">{code}</span>
       </div>
       <div id={`${id}-help`}>

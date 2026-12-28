@@ -18,14 +18,15 @@ function FirstDeposit({ address, missing }: { address: string; missing?: string 
       {missing ? (
         <Notice>Your wallet is open, but it needs <strong>{formatUnits(missing, 7, { maxFraction: 7 })} XLM</strong> more before you can use it.</Notice>
       ) : (
-        <p>Send <strong>at least {FIRST_DEPOSIT_XLM} XLM</strong> to this address to open your wallet. You can buy XLM on most exchanges and withdraw it here.</p>
+        <p>To use userelic, send <strong>at least {FIRST_DEPOSIT_XLM} XLM</strong> to this address to open your wallet. You can buy XLM on most exchanges and withdraw it here.</p>
       )}
       <DepositAddress address={address} />
       <ul className="grid list-disc gap-1 pl-5 text-muted-foreground">
         <li>Choose the <strong>Stellar network</strong> (XLM). Anything sent on another network is lost.</li>
         {!missing && <li>Send XLM first. USDC cannot arrive until your wallet is open.</li>}
         <li>No memo is needed.</li>
-        <li>{FIRST_DEPOSIT_XLM} XLM stays in your wallet for network costs. You can turn the rest into USDC.</li>
+        <li>The {FIRST_DEPOSIT_XLM} XLM minimum is userelic’s setup requirement, not a universal Stellar minimum. Once your wallet is open, the setup screen shows the XLM kept as a reserve and fee buffer.</li>
+        <li>Unused XLM remains in your wallet. Network reserves may restrict what can be spent, and userelic does not currently offer XLM withdrawals. XLM above the app buffer may be converted to USDC.</li>
       </ul>
       <p role="status" className="text-muted-foreground">Waiting for your deposit. This page updates by itself.</p>
     </>

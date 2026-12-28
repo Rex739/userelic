@@ -3,6 +3,7 @@
 import { useLoginWithOAuth, usePrivy } from "@privy-io/react-auth";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
 function GoogleIcon() {
   return (
@@ -34,12 +35,14 @@ function PrivyGoogleSignIn() {
 
   return (
     <div className="signin-action">
-      {authenticated && ready ? (
+      {!ready ? (
+        <div role="status" aria-label="Loading sign-in"><Skeleton className="h-12 w-full" /><span className="sr-only">Loading sign-in…</span></div>
+      ) : authenticated ? (
         <p role="status">Opening your overview…</p>
       ) : (
         <Button className="signin-google" variant="outline" size="lg" disabled={!ready || loading} onClick={startSignIn}>
           <GoogleIcon />
-          {!ready ? "Loading sign-in…" : loading ? "Connecting to Google…" : "Continue with Google"}
+          {loading ? "Connecting to Google…" : "Continue with Google"}
         </Button>
       )}
       {error && <p role="alert">{error}</p>}

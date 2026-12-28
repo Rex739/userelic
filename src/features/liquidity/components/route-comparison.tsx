@@ -2,6 +2,10 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { amountField } from "@/lib/validation/fields";
 import { AmountField } from "@/components/shared/amount-field";
 import { QueryState } from "@/components/shared/query-state";
 import { Button } from "@/components/ui/button";
@@ -38,10 +42,13 @@ function RouteCard({ route, asset }: { route: LiquidityRoute; asset: Asset }) {
 
 export function RouteComparison({ rows }: { rows: HoldingRow[] }) {
   const [row, setRow] = useState(rows[0]!);
-  const [text, setText] = useState(() => unitsToDecimal(row.amount ?? "0", row.decimals));
-  const amount = parseUnits(text, row.decimals);
   const balance = BigInt(row.amount ?? "0");
-  const error = text && !amount ? "Enter a valid amount." : amount && amount > balance ? "This is more than you hold." : undefined;
+  const schema = z.object({ assetId: z.string().refine((id) => rows.some((item) => item.assetId === id), "Choose an investment."), amount: amountField(row.decimals, { validate: (value) => value > balance ? "This is more than you hold." : undefined }) });
+  const form = useForm({ resolver: zodResolver(schema), defaultValues: { assetId: row.assetId, amount: unitsToDecimal(row.amount ?? "0", row.decimals) }, mode: "onChange" });
+  const text = useWatch({ control: form.control, name: "amount" });
+  const setText = (value: string) => form.setValue("amount", value, { shouldValidate: true });
+  const amount = parseUnits(text, row.decimals);
+  const error = text ? schema.shape.amount.safeParse(text).error?.issues[0]?.message : undefined;
   const routes = useRoutes(row.assetId, error ? undefined : amount);
 
   return (
@@ -51,7 +58,7 @@ export function RouteComparison({ rows }: { rows: HoldingRow[] }) {
           <FieldLabel htmlFor="liquidity-asset">Investment</FieldLabel>
           <Select id="liquidity-asset" value={row.assetId} onChange={(event) => {
             const next = rows.find((item) => item.assetId === event.target.value);
-            if (next) { setRow(next); setText(unitsToDecimal(next.amount ?? "0", next.decimals)); }
+            if (next) { setRow(next); form.setValue("assetId", next.assetId, { shouldValidate: true }); setText(unitsToDecimal(next.amount ?? "0", next.decimals)); }
           }}>
             {rows.map((item) => <option key={item.assetId} value={item.assetId}>{item.code} · {item.asset.exposure}</option>)}
           </Select>
@@ -59,7 +66,7 @@ export function RouteComparison({ rows }: { rows: HoldingRow[] }) {
         <AmountField label="Amount" code={row.code} decimals={row.decimals} value={text} onChange={setText} balance={balance} error={error} />
       </Card>
       {amount && !error && (
-        <QueryState query={routes} loading="Comparing your options…">{(list) => (
+        <QueryState query={routes} loading="Comparing your options…" variant="cards">{(list) => (
           <div className="grid gap-4 md:grid-cols-3">{list.map((route, index) => <RouteCard key={`${route.kind}-${index}`} route={route} asset={row.asset} />)}</div>
         )}</QueryState>
       )}

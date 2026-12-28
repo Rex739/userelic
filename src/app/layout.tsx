@@ -6,7 +6,7 @@ import "./globals.css";
 const geist = Geist({ subsets: ["latin"], variable: "--font-geist-sans", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "userelic",
+  title: { default: "userelic", template: "%s | userelic" },
   description: "Invest in real-world assets and access funds when you need them.",
 };
 

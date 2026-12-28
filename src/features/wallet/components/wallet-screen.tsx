@@ -12,11 +12,11 @@ export function WalletScreen({ purchased = false }: { purchased?: boolean }) {
   const wallet = useWallet();
   const portfolio = usePortfolio();
   return (
-    <PageContent title="Wallet" heading="Move money in and out" description="Your wallet is yours alone: nothing leaves it without your approval.">
-      <QueryState query={wallet} loading="Setting up your wallet…">{(me) => me.wallet.status === "view_only" ? null : (
+    <PageContent title="Wallet">
+      <QueryState query={wallet} loading="Loading your wallet…" variant="cards">{(me) => me.wallet.status === "view_only" ? null : (
         <div className="overview-grid">
           <DepositCard wallet={me.wallet} purchased={purchased} />
-          <QueryState query={portfolio} loading="Loading your balances…">{({ rows }) => <WithdrawCard address={me.wallet.address} rows={rows} />}</QueryState>
+          <QueryState query={portfolio} loading="Loading your balances…" variant="form">{({ rows }) => <WithdrawCard address={me.wallet.address} rows={rows} />}</QueryState>
         </div>
       )}</QueryState>
     </PageContent>

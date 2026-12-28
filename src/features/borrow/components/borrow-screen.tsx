@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Notice } from "@/components/shared/notice";
 import { PageContent } from "@/components/shared/page-content";
 import { QueryState } from "@/components/shared/query-state";
@@ -15,13 +17,16 @@ import type { LendingAction, LendingMarket } from "@/services/api/lending";
 import { useLendingFlow } from "../hooks/use-lending-flow";
 import { useMarkets } from "../hooks/use-markets";
 import { collateralWith } from "../lib/loan-math";
+import { marketLabel } from "../lib/market-label";
+import { marketStatus } from "../lib/market-status";
 import { toOffers, type Offer } from "../lib/offers";
 import { FeeNotAgreed } from "../lib/run-flow";
 import { BorrowForm } from "./borrow-form";
 import { FlowProgress } from "./flow-progress";
 import { IdleFundsCard } from "./idle-funds-card";
 import { LoanCard } from "./loan-card";
-import { MarketCard } from "./market-card";
+import { MarketTable } from "./market-table";
+import { OtherMarkets } from "./other-markets";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -32,15 +37,15 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-interface LoansProps { markets: LendingMarket[]; offers: Offer[]; assets: Asset[]; cash: Asset; active: boolean; address: string }
+interface LoansProps { markets: LendingMarket[]; offers: Offer[]; assets: Asset[]; cash: Asset; active: boolean; address: string; marketId?: string }
 
-function Loans({ markets, offers, assets, cash, active, address }: LoansProps) {
+function Loans({ markets, offers, assets, cash, active, address, marketId }: LoansProps) {
+  const router = useRouter();
   const portfolio = usePortfolio();
   const { run, cancel, flow, reset } = useLendingFlow(address);
-  const [chosen, setChosen] = useState<string>();
 
   const assetOf = (assetId: string | undefined) => assets.find(({ id }) => id === assetId);
-  const marketOf = (marketId: string) => markets.find((market) => market.marketId === marketId);
+  const marketOf = (id: string) => markets.find((market) => market.marketId === id);
   const templar = markets.filter(({ provider }) => provider === "templar");
   const templarOpen = active && templar.some(({ borrowingOpen }) => borrowingOpen);
   /** XOXNO loans can always be repaid and collateral taken back, also while it takes no new ones. */
@@ -53,14 +58,19 @@ function Loans({ markets, offers, assets, cash, active, address }: LoansProps) {
     reset();
     run.mutate({ action, agreedFee: provider === "xoxno" ? 0n : BigInt(bridgeFee(returned) ?? "0") }, { onSuccess });
   };
-  const choose = (marketId: string) => { reset(); setChosen(marketId); };
+  const choose = (id: string) => { reset(); router.push(`/borrow/${encodeURIComponent(id)}`); };
 
   return (
-    <QueryState query={portfolio} loading="Loading your balances…">{(summary) => {
+    <QueryState query={portfolio} loading="Loading your balances…" variant={marketId ? "form" : "table"}>{(summary) => {
       const { loans, openFlows, idleFunds } = summary;
       const unfinished = flow ?? openFlows[0];
       const busy = run.isPending || cancel.isPending || unfinished?.status === "active";
-      const offer = offers.find(({ market }) => market.marketId === chosen);
+      const offer = offers.find(({ market }) => market.marketId === marketId);
+      const unavailable = !offer ? undefined
+        : marketStatus(offer) ? "Borrowing is currently unavailable"
+        : !active ? "Open your wallet to borrow"
+        : loans === null ? "Your loans could not be read"
+        : offer.market.provider === "templar" && idleFunds === null ? "Lending account unavailable" : undefined;
       const cashHolding = summary.rows.find((row) => row.isCash);
       const cashBalance = cashHolding ? (cashHolding.amount === null ? undefined : BigInt(cashHolding.amount)) : 0n;
       const fee = run.error instanceof FeeNotAgreed ? run.error : undefined;
@@ -76,7 +86,7 @@ function Loans({ markets, offers, assets, cash, active, address }: LoansProps) {
           {active && loans === null && <Notice tone="error" className="mb-6">We could not read your loans right now. This does not mean you have none.</Notice>}
           {templarOpen && loans !== null && idleFunds === null && <Notice tone="error" className="mb-6">We could not read your lending account right now. This does not mean it is empty.</Notice>}
           {/* While an action runs, its money passes through the lending account and is not left over. */}
-          {!busy && !!idleFunds?.length && (
+          {!marketId && !busy && !!idleFunds?.length && (
             <Section title="Left in your lending account">
               {idleFunds.map((funds) => {
                 const asset = assetOf(funds.assetId);
@@ -88,7 +98,7 @@ function Loans({ markets, offers, assets, cash, active, address }: LoansProps) {
               })}
             </Section>
           )}
-          {!!loans?.length && (
+          {!marketId && !!loans?.length && (
             <Section title="Your loans">
               {loans.map((position) => {
                 const asset = assetOf(position.collateralAssetId);
@@ -100,36 +110,42 @@ function Loans({ markets, offers, assets, cash, active, address }: LoansProps) {
             </Section>
           )}
           {offer && !unfinished && (
-            <BorrowForm key={chosen} offer={offer} summary={summary} position={loans?.find(({ marketId }) => marketId === chosen)}
-              lenderValue={collateralWith(loans ?? [], offer.market.provider)}
-              idle={offer.market.provider === "templar" ? idleFunds?.find(({ assetId }) => assetId === offer.asset.id) : undefined}
-              open={active && offer.market.borrowingOpen && loans !== null && (offer.market.provider === "xoxno" || idleFunds !== null)} busy={busy}
-              onSubmit={(action) => start(action, cash.id, offer.market.provider, () => setChosen(undefined))} onCancel={() => setChosen(undefined)} />
+            <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
+              <BorrowForm key={marketId} offer={offer} marketName={marketLabel(offer, offers)} summary={summary} position={loans?.find((position) => position.marketId === marketId)}
+                lenderValue={collateralWith(loans ?? [], offer.market.provider)}
+                idle={offer.market.provider === "templar" ? idleFunds?.find(({ assetId }) => assetId === offer.asset.id) : undefined}
+                open={!unavailable} unavailableReason={unavailable} busy={busy}
+                onSubmit={(action) => start(action, cash.id, offer.market.provider, () => router.push("/borrow"))} onCancel={() => router.push("/borrow")} />
+              <OtherMarkets offers={offers} marketId={offer.market.marketId} />
+            </div>
           )}
-          <Section title="What you can borrow against">
-            {offers.map((item) => <MarketCard key={item.market.marketId} offer={item} onChoose={() => choose(item.market.marketId)} />)}
-          </Section>
+          {marketId && !offer && <Notice>That borrowing market is unavailable. <Link className="view-link" href="/borrow">View borrowing markets</Link></Notice>}
+          {!marketId && <section className="mb-8">
+            <h2 className="mb-3 font-semibold">What you can borrow against</h2>
+            <p className="mb-3 text-sm text-muted-foreground">Your estimated capacity uses your current collateral and debt, subject to market liquidity and eligibility. An estimate appears when the required data is available; actual borrowing may be lower.</p>
+            <MarketTable offers={offers} summary={summary} onChoose={choose} />
+          </section>}
         </>
       );
     }}</QueryState>
   );
 }
 
-export function BorrowScreen() {
+export function BorrowScreen({ marketId }: { marketId?: string }) {
   const markets = useMarkets();
   const assets = useAssets();
   const wallet = useWallet();
   const cash = assets.data?.find(({ code }) => code === CASH_CODE);
   return (
-    <PageContent title="Borrow" heading="Borrow without selling" description="Use an investment as security and receive USDC.">
-      <QueryState query={markets} loading="Loading loan markets…">{({ markets: list }) => (
-        <QueryState query={wallet} loading="Loading your wallet…">{({ wallet: { address, status } }) => {
+    <PageContent title="Borrow">
+      <QueryState query={markets} loading="Loading loan markets…" variant={marketId ? "form" : "table"}>{({ markets: list }) => (
+        <QueryState query={wallet} loading="Loading your wallet…" variant={marketId ? "form" : "table"}>{({ wallet: { address, status } }) => {
           const offers = cash ? toOffers(list, assets.data ?? [], cash) : [];
           if (!cash || !offers.length) return <Notice>There are no loan markets to show right now.</Notice>;
           return (
             <>
-              {!offers.some(({ market }) => market.borrowingOpen) && <Notice className="mb-6">Borrowing is not open yet. The rates below are live.</Notice>}
-              <Loans key={address} markets={list} offers={offers} assets={assets.data ?? []} cash={cash} active={status === "active"} address={address} />
+              {!offers.some(({ market }) => market.borrowingOpen) && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " Market rates are shown for reference."}</Notice>}
+              <Loans key={address} markets={list} offers={offers} assets={assets.data ?? []} cash={cash} active={status === "active"} address={address} marketId={marketId} />
             </>
           );
         }}</QueryState>

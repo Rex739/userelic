@@ -12,8 +12,8 @@ import { SummaryCards } from "./summary-cards";
 
 export function PortfolioScreen() {
   return (
-    <PageContent title="Portfolio" heading="Everything you hold" description="Choose an investment to sell it.">
-      <QueryState query={usePortfolio()} loading="Loading your portfolio…">{(summary) => (
+    <PageContent title="Portfolio">
+      <QueryState query={usePortfolio()} loading="Loading your portfolio…" variant="table">{(summary) => (
         <>
           <IncompleteNotice summary={summary} />
           <SummaryCards summary={summary} />

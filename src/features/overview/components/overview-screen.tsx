@@ -22,8 +22,8 @@ export function OverviewScreen() {
   const activity = useActivity();
   const active = useWallet().data?.wallet.status === "active"; // a shared view-only account has no history of its own
   return (
-    <PageContent title="Overview" heading="Your money, in perspective" description="A little more clarity for your next move.">
-      <QueryState query={portfolio} loading="Loading your portfolio…">{(summary) => (
+    <PageContent title="Overview">
+      <QueryState query={portfolio} loading="Loading your portfolio…" variant="overview">{(summary) => (
         <>
           <div className="mb-6">
             <p className="portfolio-heading mt-0!">Portfolio value</p>
@@ -38,8 +38,8 @@ export function OverviewScreen() {
       <div className="overview-grid">
         {portfolio.data && (
           <Card className="overview-card">
-            <CardHeader><div><p className="card-eyebrow">YOUR ASSETS</p><CardTitle>Holdings</CardTitle></div><Link href="/portfolio" className="view-link">View all</Link></CardHeader>
-            {portfolio.data.rows.length ? <HoldingsTable summary={portfolio.data} /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Make a deposit</Link> to get started.</Notice>}
+            <CardHeader><div><p className="card-eyebrow">YOUR ASSETS</p><CardTitle>Holdings</CardTitle></div></CardHeader>
+            {portfolio.data.rows.length ? <HoldingsTable summary={portfolio.data} linked /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Make a deposit</Link> to get started.</Notice>}
           </Card>
         )}
         <Card className="overview-card">

@@ -9,8 +9,8 @@ import { RouteComparison } from "./route-comparison";
 
 export function LiquidityScreen() {
   return (
-    <PageContent title="Liquidity" heading="Turn investments into cash" description="Compare what you would get, and how long it takes.">
-      <QueryState query={usePortfolio()} loading="Loading your investments…">{({ rows }) => {
+    <PageContent title="Liquidity">
+      <QueryState query={usePortfolio()} loading="Loading your investments…" variant="form">{({ rows }) => {
         const investments = rows.filter((row) => !row.isCash && row.amount !== null);
         return investments.length
           ? <RouteComparison rows={investments} />

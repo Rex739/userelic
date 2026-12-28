@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@hookform/resolvers": "^5.9.2",
     "@privy-io/react-auth": "latest",
     "@stellar/stellar-sdk": "latest",
     "@tanstack/react-query": "latest",
@@ -24,9 +25,11 @@
     "radix-ui": "latest",
     "react": "latest",
     "react-dom": "latest",
+    "react-hook-form": "^7.94.0",
     "recharts": "latest",
     "tailwind-merge": "latest",
     "tw-animate-css": "latest",
+    "zod": "^3.25.76",
     "zustand": "latest"
   },
   "devDependencies": {
