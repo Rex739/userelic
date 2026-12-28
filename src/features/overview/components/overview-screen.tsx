@@ -37,8 +37,8 @@ export function OverviewScreen() {
       <div className="overview-grid">
         {portfolio.data && (
           <Card className="overview-card">
-            <CardHeader><div><p className="card-eyebrow">YOUR ASSETS</p><CardTitle>Holdings</CardTitle></div><Link href="/portfolio" className="view-link">View all</Link></CardHeader>
-            {portfolio.data.rows.length ? <HoldingsTable summary={portfolio.data} /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Make a deposit</Link> to get started.</Notice>}
+            <CardHeader><div><p className="card-eyebrow">YOUR ASSETS</p><CardTitle>Holdings</CardTitle></div></CardHeader>
+            {portfolio.data.rows.length ? <HoldingsTable summary={portfolio.data} linked /> : <Notice className="mt-4">Nothing here yet. <Link className="view-link" href="/wallet">Make a deposit</Link> to get started.</Notice>}
           </Card>
         )}
         <Card className="overview-card">

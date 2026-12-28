@@ -52,7 +52,7 @@ export function TradeForm({ asset, cash, me, summary, initialSide }: TradeFormPr
       <Card className="overview-card grid gap-4">
         <Notice tone="success">{side === "buy" ? "Purchase" : "Sale"} complete. <TransactionLink hash={trade.data} /></Notice>
         <div className="flex gap-2">
-          <Button asChild><Link href="/portfolio">View portfolio</Link></Button>
+          <Button asChild><Link href="/overview">View holdings</Link></Button>
           <Button variant="outline" onClick={() => choose(side)}>Trade again</Button>
         </div>
       </Card>

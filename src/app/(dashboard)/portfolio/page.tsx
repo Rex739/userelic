@@ -1,8 +1,5 @@
-import type { Metadata } from "next";
-import { PortfolioScreen } from "@/features/portfolio/components/portfolio-screen";
-
-export const metadata: Metadata = { title: "Portfolio" };
+import { redirect } from "next/navigation";
 
 export default function PortfolioPage() {
-  return <PortfolioScreen />;
+  redirect("/overview");
 }

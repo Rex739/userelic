@@ -24,6 +24,6 @@ export function DesktopNavigation({ collapsed, onToggle }: { collapsed: boolean;
 
 export function MobileNavigation() {
   const pathname = usePathname();
-  const main = navigation.filter(({ label }) => ["Overview", "Explore", "Portfolio", "Wallet"].includes(label));
+  const main = navigation.filter(({ label }) => ["Overview", "Explore", "Borrow", "Wallet"].includes(label));
   return <nav className="app-mobile-nav" aria-label="Mobile navigation">{main.map(({ href, label, icon: Icon }) => <Link key={href} href={href} aria-current={isActive(pathname, href) ? "page" : undefined} className={isActive(pathname, href) ? "is-active" : ""}><Icon size={20} aria-hidden="true" /><span>{label}</span></Link>)}<Sheet><SheetTrigger asChild><Button className="app-mobile-more" variant="outline"><Menu size={20} aria-hidden="true" /><span>More</span></Button></SheetTrigger><SheetContent className="app-menu-sheet"><SheetTitle>Explore userelic</SheetTitle><SheetDescription>Choose a section to explore.</SheetDescription><SheetClose asChild><Button variant="outline" className="app-menu-close" aria-label="Close menu"><X size={18} /></Button></SheetClose><div className="app-menu-links"><NavigationLinks closeOnSelect /></div><SignOut /></SheetContent></Sheet></nav>;
 }
