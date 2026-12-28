@@ -26,7 +26,7 @@ export function SetupPanel({ setup, pending, error, onFinish }: { setup: WalletS
             ["You convert", xlm(setup.convert)],
             ["You receive about", usdc(setup.receive!)],
             ["At least", usdc(setup.minReceive!)],
-            ["Kept for network costs", xlm(setup.keep)],
+            ["Kept as app reserve and fee buffer", xlm(setup.keep)],
           ]} />
         </>
       ) : (

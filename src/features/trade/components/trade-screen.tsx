@@ -35,6 +35,7 @@ export function TradeScreen({ contractId, initialSide }: { contractId: string; i
                 <div>
                   <h2 id="investment-risk-title" className="font-semibold">Before you invest</h2>
                   <p className="mt-1 text-xs font-medium uppercase tracking-wide text-amber-800">Investment risk disclosure</p>
+                  <p className="mt-2">{asset.routes.buy.state === "unverified" ? "The buy route is unverified." : "The buy route is listed."} Eligibility, a current quote, and a successful transaction are not guaranteed.</p>
                 </div>
                 <ul className="list-disc space-y-2 pl-4 leading-relaxed">
                   <li>The value of {asset.code} can go down as well as up, and it is not a bank deposit.</li>
