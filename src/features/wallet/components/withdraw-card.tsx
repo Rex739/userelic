@@ -14,6 +14,7 @@ import { Card, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SelectMenu, SelectMenuContent, SelectMenuItem, SelectMenuTrigger, SelectMenuValue } from "@/components/ui/select-menu";
 import type { HoldingRow } from "@/features/portfolio/lib/summarize";
 import { errorMessage } from "@/lib/error-message";
 import { formatUnits, parseUnits } from "@/lib/money";
@@ -96,10 +97,13 @@ export function WithdrawCard({ address, rows }: { address: string; rows: Holding
         <Field>
           <FieldLabel htmlFor="withdraw-memo">Memo (optional)</FieldLabel>
           <div className="flex gap-2">
-            <Select aria-label="Memo type" className="w-28" value={memoType} disabled={locked} onChange={(event) => form.setValue("memoType", event.target.value as MemoType, { shouldValidate: true })}>
-              <option value="text">Text</option>
-              <option value="id">Number</option>
-            </Select>
+            <SelectMenu value={memoType} disabled={locked} onValueChange={(value: MemoType) => form.setValue("memoType", value, { shouldValidate: true })}>
+              <SelectMenuTrigger aria-label="Memo type" className="w-28 shrink-0"><SelectMenuValue /></SelectMenuTrigger>
+              <SelectMenuContent>
+                <SelectMenuItem value="text">Text</SelectMenuItem>
+                <SelectMenuItem value="id">Number</SelectMenuItem>
+              </SelectMenuContent>
+            </SelectMenu>
             <Input id="withdraw-memo" autoComplete="off" inputMode={memoType === "id" ? "numeric" : "text"} value={memo} disabled={locked} aria-invalid={!!errors.memo} aria-describedby={errors.memo ? "withdraw-memo-error" : undefined} onChange={(event) => { const next = event.target.value; if (memoType === "text" || integerInput(next) || (!integerInput(memo) && next.length < memo.length)) form.setValue("memo", next, { shouldValidate: true }); }} />
           </div>
           {errors.memo && <FieldError id="withdraw-memo-error">{errors.memo[0]}</FieldError>}
