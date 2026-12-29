@@ -42,7 +42,7 @@ function ReadyToDeposit({ address, setup }: { address: string; setup: WalletSetu
 }
 
 export function DepositCard({ wallet }: { wallet: Me["wallet"] }) {
-  const { setup, finish } = useWalletSetup(wallet);
+  const { setup, finish, enableUsdc } = useWalletSetup(wallet);
   return (
     <Card className="overview-card grid content-start gap-4 text-sm">
       <CardTitle>{wallet.status === "unfunded" ? "Open your wallet" : "Deposit"}</CardTitle>
@@ -52,7 +52,7 @@ export function DepositCard({ wallet }: { wallet: Me["wallet"] }) {
       {wallet.status === "active" && (
         <QueryState query={setup}>{(data) => data.missing !== "0" ? <FirstDeposit address={wallet.address} missing={data.missing} /> : (
           <>
-            <SetupPanel setup={data} pending={finish.isPending} error={finish.error} onFinish={() => finish.mutate(data)} />
+            <SetupPanel setup={data} pending={finish.isPending} error={finish.error} onFinish={() => finish.mutate(data)} enablePending={enableUsdc.isPending} enableError={enableUsdc.error} onEnable={() => enableUsdc.mutate()} />
             <ReadyToDeposit address={wallet.address} setup={data} />
           </>
         )}</QueryState>

@@ -4,7 +4,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useAccessToken } from "@/features/auth/hooks/use-access-token";
 import { queryKeys } from "@/lib/query-keys";
 import { submitAndConfirm } from "@/lib/stellar/submit";
-import { getWalletSetup, submitWalletSetup, type Me, type WalletSetup } from "@/services/api/wallet";
+import { buildUsdcSetup, getWalletSetup, submitUsdcSetup, submitWalletSetup, type Me, type WalletSetup } from "@/services/api/wallet";
+import { assertUsdcTrustline } from "../lib/usdc-trustline";
 import { useRefreshAccount } from "./use-refresh-account";
 import { useSignStellar } from "./use-sign-stellar";
 
@@ -32,5 +33,17 @@ export function useWalletSetup({ address, status }: Me["wallet"]) {
     },
     onSettled: refresh,
   });
-  return { setup, finish };
+  const enableUsdc = useMutation({
+    mutationFn: async () => {
+      const result = await buildUsdcSetup(await accessToken());
+      if (result.ready && result.signing.length === 0) return;
+      if (result.ready || result.signing.length !== 1) throw new Error("Unexpected USDC setup response. Please try again later.");
+      const request = result.signing[0];
+      assertUsdcTrustline(address, request);
+      const signedXdr = await sign(address, request);
+      await submitAndConfirm(async () => submitUsdcSetup(await accessToken(), signedXdr));
+    },
+    onSettled: refresh,
+  });
+  return { setup, finish, enableUsdc };
 }

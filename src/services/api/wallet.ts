@@ -32,6 +32,11 @@ export const getWalletSetup = (token: string) => apiPost<WalletSetup>("/v1/me/wa
 export const submitWalletSetup = (token: string, signedXdr: string) =>
   apiPost<SubmitResult>("/v1/me/wallet/setup/submit", { token, body: { signedXdr } });
 
+export const buildUsdcSetup = (token: string) =>
+  apiPost<{ ready: boolean; signing: SigningRequest[] }>("/v1/me/wallet/usdc", { token });
+export const submitUsdcSetup = (token: string, signedXdr: string) =>
+  apiPost<SubmitResult>("/v1/me/wallet/usdc/submit", { token, body: { signedXdr } });
+
 export const buildWithdrawal = async (token: string, input: WithdrawInput) =>
   (await apiPost<{ signing: SigningRequest[] }>("/v1/me/wallet/withdraw", { token, body: input })).signing;
 export const submitWithdrawal = (token: string, signedXdr: string) =>
