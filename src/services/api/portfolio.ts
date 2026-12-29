@@ -25,4 +25,11 @@ export interface Portfolio {
   netWorth: { collateralUsd: string | null; debtUsd: string | null };
 }
 
+export type HistoryRange = "week" | "month" | "year" | "all";
+/** Oldest first. Recorded a few times a day, and only when every part was known, so there can be gaps. Values can be negative. */
+export interface PortfolioHistory { points: { at: string; value: string }[]; valueDecimals: number }
+
+/** The signed-in user's own history. */
+export const getPortfolioHistory = (token: string, range: HistoryRange) =>
+  apiRequest<PortfolioHistory>(`/v1/me/portfolio/history?range=${range}`, { headers: { Authorization: `Bearer ${token}` } });
 export const getPortfolio = (address: string) => apiRequest<Portfolio>(`/v1/portfolio/${address}`);

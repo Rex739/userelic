@@ -7,12 +7,14 @@ import { formatUnits } from "@/lib/money";
 import type { Me, WalletSetup } from "@/services/api/wallet";
 import { useWalletSetup } from "../hooks/use-wallet-setup";
 import { FIRST_DEPOSIT_XLM } from "../lib/first-deposit";
+import { BuyPanel } from "./buy-panel";
 import { DepositAddress } from "./deposit-address";
 import { SetupPanel } from "./setup-panel";
 
 function FirstDeposit({ address, missing }: { address: string; missing?: string }) {
   return (
     <>
+      <BuyPanel code="XLM" />
       {missing ? (
         <Notice>Your wallet is open, but it needs <strong>{formatUnits(missing, 7, { maxFraction: 7 })} XLM</strong> more before you can use it.</Notice>
       ) : (
@@ -35,17 +37,19 @@ function ReadyToDeposit({ address, setup }: { address: string; setup: WalletSetu
   if (!setup.usdcReady) return null;
   return (
     <>
+      <BuyPanel code="USDC" />
       <p>Send USDC or XLM on the <strong>Stellar network</strong> to this address. Anything sent on another network is lost.</p>
       <DepositAddress address={address} />
     </>
   );
 }
 
-export function DepositCard({ wallet }: { wallet: Me["wallet"] }) {
+export function DepositCard({ wallet, purchased }: { wallet: Me["wallet"]; purchased: boolean }) {
   const { setup, finish, enableUsdc } = useWalletSetup(wallet);
   return (
     <Card className="overview-card grid content-start gap-4 text-sm">
       <CardTitle>{wallet.status === "unfunded" ? "Open your wallet" : "Deposit"}</CardTitle>
+      {purchased && <Notice>Back from MoonPay? If you paid, your money usually arrives within minutes, and a bank transfer can take longer. This page updates by itself. MoonPay emails you the status.</Notice>}
       {wallet.status === "view_only" && <Notice>Deposits are off in view-only mode.</Notice>}
       {wallet.status === "activating" && <Notice>Opening your wallet on the Stellar network. This usually takes under 30 seconds.</Notice>}
       {wallet.status === "unfunded" && <FirstDeposit address={wallet.address} />}

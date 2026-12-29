@@ -25,6 +25,17 @@ A user signs in with Google through Privy, opens and funds a Stellar wallet, bro
 
 The inspected frontend is `main` at `3b4ae2c`. The separate local backend checkout is `backend` at `b515075`. **These snapshots are not confirmed compatible:** the frontend calls `/v1/me/wallet/setup` and expects fields including `borrowingOpen`, bridge information and `idleFunds`; the inspected backend exposes `/v1/me/wallet/usdc` and its market response returns `markets` without `borrowingOpen`. Confirm the backend version and API contract before running the complete journey.
 
+### Frontend conventions
+
+- **Money:** the API sends amounts as whole numbers in a token's smallest unit, as strings. Keep them as strings or `bigint`, and use `src/lib/money.ts` to read and show them. Never convert an amount to a JavaScript number, and never show an unknown amount as zero.
+- **Loading data:** write a hook around `useQuery` with a key from `src/lib/query-keys.ts`, and render it through `QueryState`, which handles loading, errors and "Try again".
+- **Errors:** show `errorMessage(error)`. Add a sentence for a new backend code in `src/lib/error-message.ts`.
+- **Moving money:** the backend builds a transaction, `useSignStellar` signs it in the browser with the user's Privy wallet, and `submitAndConfirm` sends it and waits for the result. Call `useRefreshAccount` afterwards. Private keys never reach this code.
+- **Charts:** `recharts`, in one component per chart. Keep exact values as `bigint` for text; only positions on the screen may be numbers. Break the line where data is missing, and offer the same data as a table.
+- **Card payments:** the backend returns the provider's signed payment page. `checkoutUrl` refuses any other site. Nothing shows while the backend has no provider keys.
+- **Wallets:** only the backend creates them. Do not call Privy's wallet creation from the browser.
+- **Pages:** every section in `src/features/app-shell/navigation.ts` requires login. Add new sections to the list in `src/proxy.ts` too; a test fails if you forget.
+
 ## How to run
 
 **Prerequisites:** Node.js 24 for the inspected backend's native TypeScript execution (the frontend requires Node.js 20.9+), npm, pnpm 10.30.1, PostgreSQL 17 or Docker Compose, a configured Privy application with Google sign-in and an allowed frontend origin, and access to the backend and any provider credentials needed for the flows being tested. Use a test network and non-production accounts where supported.

@@ -25,7 +25,9 @@ export class FlowFailed extends Error {
   constructor(flow: LendingFlow) {
     const reason = flow.steps.find(({ status }) => status === "failed")?.error?.message;
     super(`This did not complete${reason ? `: ${reason}` : ""}. ${hasMovedMoney(flow)
-      ? "Part of it had already gone through, and that money is in your lending account. You can send it back to your wallet or use it for a loan on this page."
+      ? flow.provider === "xoxno"
+        ? "Your collateral had already been deposited. You can borrow against it or take it back on this page."
+        : "Part of it had already gone through, and that money is in your lending account. You can send it back to your wallet or use it for a loan on this page."
       : "No money was moved."}`);
     this.name = "FlowFailed";
   }

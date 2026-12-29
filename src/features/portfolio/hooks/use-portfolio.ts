@@ -20,6 +20,8 @@ export function usePortfolio() {
   });
   return {
     data: portfolio.data && assets.data ? summarizePortfolio(portfolio.data, assets.data) : undefined,
+    /** When the balances were read. */
+    updatedAt: portfolio.dataUpdatedAt,
     error: wallet.error ?? assets.error ?? portfolio.error,
     refetch: () => Promise.all([wallet, assets, portfolio].filter((query) => query.error).map((query) => query.refetch())),
   };

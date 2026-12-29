@@ -1,4 +1,5 @@
 import { parseUnits } from "@/lib/money";
+import type { Lender, LendingPosition } from "@/services/api/lending";
 
 /** Our own limit, enforced by the backend too: a loan may be at most half of what the collateral is worth. */
 export const MAX_LTV_PCT = 50n;
@@ -28,6 +29,23 @@ export function safetyMarginPct(collateralValue: bigint, debtValue: bigint, liqu
 /** Interest for a year at today's rate. */
 export function yearlyInterest(debt: bigint, aprPct: string): bigint {
   return BigInt(Math.round(Number(aprPct) * 10_000)) * debt / 1_000_000n;
+}
+
+/** Value of all collateral with one lender. Null when part of it has no price. */
+export const collateralWith = (loans: Pick<LendingPosition, "provider" | "collateralValue">[], lender: Lender) =>
+  loans.filter(({ provider }) => provider === lender).reduce<bigint | null>((sum, { collateralValue }) => (sum === null || collateralValue === null ? null : sum + BigInt(collateralValue)), 0n);
+
+/** Why this much collateral is not accepted, if it is not. Values are USD with `valueDecimals`; a limit left out does not apply. */
+export function collateralProblem({ added, collateralValue, lenderValue, addedValue, maxValue, minValue, room }: {
+  /** Being added, in the asset's smallest unit, and its value. */
+  added: bigint; addedValue: bigint;
+  /** Behind this loan afterwards, and already with this lender over all its markets. */
+  collateralValue: bigint; lenderValue: bigint;
+  maxValue: bigint | undefined; minValue: bigint | undefined; room: bigint | undefined;
+}): "over_limit" | "no_room" | "too_little" | undefined {
+  if (added > 0n && maxValue !== undefined && lenderValue + addedValue > maxValue) return "over_limit";
+  if (room !== undefined && added > room) return "no_room";
+  return minValue !== undefined && collateralValue < minValue ? "too_little" : undefined;
 }
 
 /** What to send to clear a loan: 0.1% more than today's debt, for interest added while the payment is on its way. */

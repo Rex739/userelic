@@ -3,6 +3,7 @@ import { AssetLabel } from "@/components/shared/asset-label";
 import { Card } from "@/components/ui/card";
 import { formatUsd } from "@/lib/money";
 import type { Offer } from "../lib/offers";
+import { lenders } from "../lib/lenders";
 import { marketLabel } from "../lib/market-label";
 
 export function OtherMarkets({ offers, marketId }: { offers: Offer[]; marketId: string }) {
@@ -19,7 +20,7 @@ export function OtherMarkets({ offers, marketId }: { offers: Offer[]; marketId: 
             {others.map((offer) => { const { market, asset, cash } = offer; return (
               <li key={market.marketId}>
                 <Link href={`/borrow/${encodeURIComponent(market.marketId)}`} className="flex items-center justify-between gap-3 px-5 py-4 transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary">
-                  <div className="min-w-0"><AssetLabel code={marketLabel(offer, offers)} detail={asset.exposure} /></div>
+                  <div className="min-w-0"><AssetLabel code={marketLabel(offer, offers)} detail={`${asset.exposure} · ${lenders[market.provider].name}`} /></div>
                   <span className="shrink-0 text-right text-sm tabular-nums">
                     <span className="block font-semibold">{market.borrowAprPct === null ? "Unknown" : `${Number(market.borrowAprPct).toFixed(2)}%`}</span>
                     <span className="block text-xs text-muted-foreground">{market.availableLiquidity === null ? "Availability unknown" : `${formatUsd(market.availableLiquidity, cash.decimals)} market liquidity`}</span>
