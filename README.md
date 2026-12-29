@@ -37,6 +37,8 @@ Before opening a pull request, run `npm run lint`, `npm run typecheck`, `npm tes
 - **Loading data:** write a hook around `useQuery` with a key from `src/lib/query-keys.ts`, and render it through `QueryState`, which handles loading, errors and "Try again".
 - **Errors:** show `errorMessage(error)`. Add a sentence for a new backend code in `src/lib/error-message.ts`.
 - **Moving money:** the backend builds a transaction, `useSignStellar` signs it in the browser with the user's Privy wallet, and `submitAndConfirm` sends it and waits for the result. Call `useRefreshAccount` afterwards. Private keys never reach this code.
+- **Charts:** `recharts`, in one component per chart. Keep exact values as `bigint` for text; only positions on the screen may be numbers. Break the line where data is missing, and offer the same data as a table.
+- **Card payments:** the backend returns the provider's signed payment page. `checkoutUrl` refuses any other site. Nothing shows while the backend has no provider keys.
 - **Wallets:** only the backend creates them. Do not call Privy's wallet creation from the browser.
 - **Pages:** every section in `src/features/app-shell/navigation.ts` requires login. Add new sections to the list in `src/proxy.ts` too; a test fails if you forget.
 

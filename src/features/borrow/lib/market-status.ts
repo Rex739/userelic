@@ -1,12 +1,15 @@
 import type { Offer } from "./offers";
 
-/** A live market is not necessarily available for a new loan on this server. */
-export function marketStatus(offer: Offer, borrowingOpen: boolean): string | undefined {
-  if (!borrowingOpen) return offer.market.availableLiquidity === "0" ? "Borrowing not open yet · no market liquidity" : "Borrowing not open yet";
-  if (offer.market.state === "unverified") return "Market unverified";
-  if (offer.market.state !== "live") return "Verification status unavailable";
-  if (!offer.canDeposit || !offer.market.borrowBridge) return "Transfer route unavailable";
-  if (offer.market.availableLiquidity === null) return "Liquidity unknown";
-  if (BigInt(offer.market.availableLiquidity) <= 0n) return "No market liquidity";
+/** Why no new loan can be taken in a market, if so. A market with live figures is not necessarily open on this server. */
+export function marketStatus({ market, canDeposit }: Offer): string | undefined {
+  if (!market.borrowingOpen) return market.availableLiquidity === "0" ? "Borrowing not open yet · no market liquidity" : "Borrowing not open yet";
+  // XOXNO has no verified state: the server opens it with a limit per wallet, and the form explains the risk.
+  if (market.provider !== "xoxno" || market.state !== "unverified") {
+    if (market.state === "unverified") return "Market unverified";
+    if (market.state !== "live") return "Verification status unavailable";
+  }
+  if (!canDeposit || !market.borrowBridge) return "Transfer route unavailable";
+  if (market.availableLiquidity === null) return "Liquidity unknown";
+  if (BigInt(market.availableLiquidity) <= 0n) return "No market liquidity";
   return undefined;
 }

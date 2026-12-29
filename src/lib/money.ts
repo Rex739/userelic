@@ -36,6 +36,11 @@ export function formatUsd(units: bigint | string, decimals: number): string {
   return text.startsWith("<") ? `<$${text.slice(1)}` : `$${text}`;
 }
 
+/** For amounts that can be below zero. `plus` also marks a gain. */
+export function formatSignedUsd(units: bigint, decimals: number, { plus = false } = {}): string {
+  return units < 0n ? `−${formatUsd(-units, decimals)}` : `${plus && units > 0n ? "+" : ""}${formatUsd(units, decimals)}`;
+}
+
 /** Share of a total with one decimal, e.g. "33.3%". */
 export function formatShare(part: bigint, total: bigint): string {
   if (total <= 0n) return "—";

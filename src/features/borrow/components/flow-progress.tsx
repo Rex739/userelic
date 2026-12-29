@@ -43,7 +43,7 @@ export function FlowProgress({ flow, running, error, newFee, onContinue, onCance
           );
         })}
       </ol>
-      {running && <Notice>Moving assets can take a few minutes. If you leave, you can continue from this page later.</Notice>}
+      {running && <Notice>{flow.provider === "xoxno" ? "This usually takes under a minute." : "Moving assets can take a few minutes."} If you leave, you can continue from this page later.</Notice>}
       {newFee && <Notice>This transfer costs {newFee}, taken from what you receive. Continue to accept it.</Notice>}
       {!!error && !newFee && <Notice tone="error">{errorMessage(error)}</Notice>}
       {flow.status === "succeeded" && <Notice tone="success">Done.</Notice>}

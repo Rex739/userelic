@@ -12,9 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
+import { lenders } from "@/features/borrow/lib/lenders";
 import type { HoldingRow } from "@/features/portfolio/lib/summarize";
 import { formatUsd, parseUnits, unitsToDecimal } from "@/lib/money";
 import type { Asset } from "@/services/api/assets";
+import type { Lender } from "@/services/api/lending";
 import type { LiquidityRoute } from "@/services/api/liquidity";
 import { useRoutes } from "../hooks/use-routes";
 import { routeTitle, settlementText, unavailableText } from "../lib/route-text";
@@ -28,8 +30,9 @@ function RouteCard({ route, asset }: { route: LiquidityRoute; asset: Asset }) {
       {route.available ? (
         <>
           <p className="portfolio-value text-2xl!">{formatUsd(route.usdcOut, USDC_DECIMALS)}</p>
-          <p className="text-muted-foreground">{settlementText[route.settlement]} · {route.risk} risk</p>
+          <p className="text-muted-foreground">{settlementText[route.settlement]} · {route.risk} risk{route.kind === "borrow" && route.provider in lenders ? ` · ${lenders[route.provider as Lender].name}` : ""}</p>
           {route.kind === "borrow" && <p className="text-muted-foreground">You keep {asset.code} but owe interest until you repay.</p>}
+          {route.kind === "borrow" && <Button asChild variant="outline" className="mt-2 justify-self-start"><Link href="/borrow">See loans</Link></Button>}
           {route.kind === "sell" && <Button asChild className="mt-2 justify-self-start"><Link href={`/explore/${asset.contractId}?side=sell`}>Sell {asset.code}</Link></Button>}
         </>
       ) : <p className="text-muted-foreground">{unavailableText(route.unavailableReason)}</p>}

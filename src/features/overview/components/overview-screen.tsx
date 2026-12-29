@@ -8,29 +8,30 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { ActivityList } from "@/features/activity/components/activity-list";
 import { useActivity } from "@/features/activity/hooks/use-activity";
 import { HoldingsTable } from "@/features/portfolio/components/holdings-table";
+import { HistoryCard } from "@/features/portfolio/components/history-card";
 import { IncompleteNotice } from "@/features/portfolio/components/incomplete-notice";
 import { SummaryCards } from "@/features/portfolio/components/summary-cards";
 import { usePortfolio } from "@/features/portfolio/hooks/use-portfolio";
-import { formatUsd } from "@/lib/money";
+import { useWallet } from "@/features/wallet/hooks/use-wallet";
+import { formatSignedUsd } from "@/lib/money";
 
 const RECENT = 5;
-
-/** What is owned minus what is owed, which can be less than nothing. */
-const formatTotal = (total: bigint, decimals: number) => (total < 0n ? `−${formatUsd(-total, decimals)}` : formatUsd(total, decimals));
 
 export function OverviewScreen() {
   const portfolio = usePortfolio();
   const activity = useActivity();
+  const active = useWallet().data?.wallet.status === "active"; // a shared view-only account has no history of its own
   return (
     <PageContent title="Overview">
       <QueryState query={portfolio} loading="Loading your portfolio…" variant="overview">{(summary) => (
         <>
           <div className="mb-6">
             <p className="portfolio-heading mt-0!">Portfolio value</p>
-            <p className="portfolio-value">{summary.total === null ? "Unknown" : formatTotal(summary.total, summary.decimals)}</p>
+            <p className="portfolio-value">{summary.total === null ? "Unknown" : formatSignedUsd(summary.total, summary.decimals)}</p>
           </div>
           <IncompleteNotice summary={summary} />
           <SummaryCards summary={summary} />
+          {active && <HistoryCard summary={summary} updatedAt={portfolio.updatedAt} />}
         </>
       )}</QueryState>
       {/* Each card loads and fails by itself, so a problem with one never hides the other. */}
