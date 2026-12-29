@@ -37,9 +37,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-interface LoansProps { markets: LendingMarket[]; offers: Offer[]; assets: Asset[]; cash: Asset; active: boolean; address: string; marketId?: string }
+interface LoansProps { markets: LendingMarket[]; offers: Offer[]; assets: Asset[]; cash: Asset; active: boolean; address: string; marketId?: string; myLoans: boolean }
 
-function Loans({ markets, offers, assets, cash, active, address, marketId }: LoansProps) {
+function Loans({ markets, offers, assets, cash, active, address, marketId, myLoans }: LoansProps) {
   const router = useRouter();
   const portfolio = usePortfolio();
   const { run, cancel, flow, reset } = useLendingFlow(address);
@@ -86,7 +86,7 @@ function Loans({ markets, offers, assets, cash, active, address, marketId }: Loa
           {active && loans === null && <Notice tone="error" className="mb-6">We could not read your loans right now. This does not mean you have none.</Notice>}
           {templarOpen && loans !== null && idleFunds === null && <Notice tone="error" className="mb-6">We could not read your lending account right now. This does not mean it is empty.</Notice>}
           {/* While an action runs, its money passes through the lending account and is not left over. */}
-          {!marketId && !busy && !!idleFunds?.length && (
+          {myLoans && !busy && !!idleFunds?.length && (
             <Section title="Left in your lending account">
               {idleFunds.map((funds) => {
                 const asset = assetOf(funds.assetId);
@@ -98,8 +98,8 @@ function Loans({ markets, offers, assets, cash, active, address, marketId }: Loa
               })}
             </Section>
           )}
-          {!marketId && !!loans?.length && (
-            <Section title="Your loans">
+          {myLoans && !!loans?.length && (
+            <Section title="My loans">
               {loans.map((position) => {
                 const asset = assetOf(position.collateralAssetId);
                 return asset && (
@@ -109,18 +109,19 @@ function Loans({ markets, offers, assets, cash, active, address, marketId }: Loa
               })}
             </Section>
           )}
+          {myLoans && loans !== null && loans.length === 0 && !unfinished && <Notice>You have no loans yet. <Link className="view-link" href="/borrow">Explore borrowing markets</Link></Notice>}
           {offer && !unfinished && (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
               <BorrowForm key={marketId} offer={offer} marketName={marketLabel(offer, offers)} summary={summary} position={loans?.find((position) => position.marketId === marketId)}
                 lenderValue={collateralWith(loans ?? [], offer.market.provider)}
                 idle={offer.market.provider === "templar" ? idleFunds?.find(({ assetId }) => assetId === offer.asset.id) : undefined}
                 open={!unavailable} unavailableReason={unavailable} busy={busy}
-                onSubmit={(action) => start(action, cash.id, offer.market.provider, () => router.push("/borrow"))} onCancel={() => router.push("/borrow")} />
+                onSubmit={(action) => start(action, cash.id, offer.market.provider, () => router.push("/borrow/my-loans"))} onCancel={() => router.push("/borrow")} />
               <OtherMarkets offers={offers} marketId={offer.market.marketId} />
             </div>
           )}
           {marketId && !offer && <Notice>That borrowing market is unavailable. <Link className="view-link" href="/borrow">View borrowing markets</Link></Notice>}
-          {!marketId && <section className="mb-8">
+          {!marketId && !myLoans && <section className="mb-8">
             <h2 className="mb-3 font-semibold">What you can borrow against</h2>
             <p className="mb-3 text-sm text-muted-foreground">Your estimated capacity uses your current collateral and debt, subject to market liquidity and eligibility. An estimate appears when the required data is available; actual borrowing may be lower.</p>
             <MarketTable offers={offers} summary={summary} onChoose={choose} />
@@ -131,21 +132,21 @@ function Loans({ markets, offers, assets, cash, active, address, marketId }: Loa
   );
 }
 
-export function BorrowScreen({ marketId }: { marketId?: string }) {
+export function BorrowScreen({ marketId, myLoans = false }: { marketId?: string; myLoans?: boolean }) {
   const markets = useMarkets();
   const assets = useAssets();
   const wallet = useWallet();
   const cash = assets.data?.find(({ code }) => code === CASH_CODE);
   return (
-    <PageContent title="Borrow">
+    <PageContent title={myLoans ? "My loans" : "Borrow"}>
       <QueryState query={markets} loading="Loading loan markets…" variant={marketId ? "form" : "table"}>{({ markets: list }) => (
         <QueryState query={wallet} loading="Loading your wallet…" variant={marketId ? "form" : "table"}>{({ wallet: { address, status } }) => {
           const offers = cash ? toOffers(list, assets.data ?? [], cash) : [];
-          if (!cash || !offers.length) return <Notice>There are no loan markets to show right now.</Notice>;
+          if (!cash || (!myLoans && !offers.length)) return <Notice>There are no loan markets to show right now.</Notice>;
           return (
             <>
-              {!offers.some(({ market }) => market.borrowingOpen) && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " Market rates are shown for reference."}</Notice>}
-              <Loans key={address} markets={list} offers={offers} assets={assets.data ?? []} cash={cash} active={status === "active"} address={address} marketId={marketId} />
+              {!myLoans && !offers.some(({ market }) => market.borrowingOpen) && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " Market rates are shown for reference."}</Notice>}
+              <Loans key={address} markets={list} offers={offers} assets={assets.data ?? []} cash={cash} active={status === "active"} address={address} marketId={marketId} myLoans={myLoans} />
             </>
           );
         }}</QueryState>
