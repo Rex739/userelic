@@ -19,7 +19,7 @@ export function ValueChart({ points, decimals }: { points: HistoryPoint[]; decim
   const data = toDrawing(points, decimals);
   const lastDrawn = data.length - 1;
   return (
-    <div className="h-56 w-full" aria-hidden="true">{/* The table below the chart says the same in text. */}
+    <div className="h-56 w-full" aria-hidden="true">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 8, right: 20, bottom: 0, left: 0 }} accessibilityLayer={false}>
           <CartesianGrid vertical={false} stroke="var(--border)" />

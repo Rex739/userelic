@@ -8,31 +8,13 @@ import { Card, CardTitle } from "@/components/ui/card";
 import { formatSignedUsd } from "@/lib/money";
 import type { HistoryRange } from "@/services/api/portfolio";
 import { usePortfolioHistory } from "../hooks/use-portfolio-history";
-import { toSeries, type HistorySeries } from "../lib/history-series";
+import { toSeries } from "../lib/history-series";
 import type { PortfolioSummary } from "../lib/summarize";
 import { ValueChart } from "./value-chart";
 
 const ranges: [HistoryRange, string][] = [["week", "Week"], ["month", "Month"], ["year", "Year"], ["all", "All"]];
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const moment = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
-
-function HistoryTable({ series, decimals }: { series: HistorySeries; decimals: number }) {
-  return (
-    <details className="text-sm">
-      <summary className="cursor-pointer text-muted-foreground">Show as a table</summary>
-      <div className="mt-2 max-h-64 overflow-y-auto">
-        <table className="w-full text-left">
-          <thead><tr className="text-muted-foreground"><th className="py-1 font-medium">Date</th><th className="py-1 text-right font-medium">Value</th></tr></thead>
-          <tbody>
-            {series.points.toReversed().map(({ at, value }) => (
-              <tr key={at} className="border-t"><td className="py-1">{moment.format(at)}</td><td className="tabular-numbers py-1 text-right">{formatSignedUsd(value, decimals)}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
-  );
-}
 
 /** How the portfolio's value changed. `updatedAt` is when `summary` was read. */
 export function HistoryCard({ summary, updatedAt }: { summary: PortfolioSummary; updatedAt: number }) {
@@ -55,7 +37,9 @@ export function HistoryCard({ summary, updatedAt }: { summary: PortfolioSummary;
               <strong className="tabular-numbers font-semibold text-foreground">{formatSignedUsd(series.change, data.valueDecimals, { plus: true })}</strong> since {date.format(series.points[0]!.at)}. This includes money you added or took out.
             </p>
             <ValueChart points={series.points} decimals={data.valueDecimals} />
-            <HistoryTable series={series} decimals={data.valueDecimals} />
+            <ul className="sr-only" aria-label="Portfolio value history">
+              {series.points.map(({ at, value }) => <li key={at}>{moment.format(at)}: {formatSignedUsd(value, data.valueDecimals)}</li>)}
+            </ul>
           </>
         );
       }}</QueryState>
