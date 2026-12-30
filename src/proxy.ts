@@ -12,7 +12,11 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  const response = NextResponse.redirect(new URL("/login", request.url));
+  const login = new URL("/login", request.url);
+  const destination = request.nextUrl.clone();
+  destination.searchParams.delete("_rsc");
+  login.searchParams.set("next", `${destination.pathname}${destination.search}`);
+  const response = NextResponse.redirect(login);
   response.cookies.delete("userelic-session");
   response.headers.set("Cache-Control", "no-store");
   return response;

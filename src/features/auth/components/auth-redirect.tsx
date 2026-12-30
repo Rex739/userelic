@@ -1,12 +1,11 @@
 "use client";
 
 import { usePrivy } from "@privy-io/react-auth";
-import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { safeReturnTo } from "../lib/return-to";
 
 function PrivyAuthRedirect() {
   const { ready, authenticated, getAccessToken } = usePrivy();
-  const router = useRouter();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
@@ -24,14 +23,14 @@ function PrivyAuthRedirect() {
           cache: "no-store",
         });
         if (!response.ok) throw new Error("Session verification failed");
-        if (!cancelled) router.replace("/overview");
+        if (!cancelled) window.location.replace(safeReturnTo(new URLSearchParams(window.location.search).get("next")));
       } catch {
         if (!cancelled) setError(true);
       }
     }
     void establishSession();
     return () => { cancelled = true; };
-  }, [ready, authenticated, getAccessToken, router, attempt]);
+  }, [ready, authenticated, getAccessToken, attempt]);
 
   if (!error) return null;
   return <div className="auth-redirect-error" role="alert">Unable to verify your session. <button type="button" onClick={() => { setError(false); setAttempt((count) => count + 1); }}>Try again</button></div>;
