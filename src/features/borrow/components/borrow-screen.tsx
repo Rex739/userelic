@@ -1,15 +1,17 @@
 "use client";
 
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Notice } from "@/components/shared/notice";
 import { PageContent } from "@/components/shared/page-content";
 import { QueryState } from "@/components/shared/query-state";
+import { useToast } from "@/components/ui/toast";
 import { useAssets } from "@/features/explore/hooks/use-assets";
 import { usePortfolio } from "@/features/portfolio/hooks/use-portfolio";
 import { CASH_CODE } from "@/features/portfolio/lib/summarize";
 import { useWallet } from "@/features/wallet/hooks/use-wallet";
+import { useRefreshAccount } from "@/features/wallet/hooks/use-refresh-account";
 import { errorMessage } from "@/lib/error-message";
 import { formatUnits } from "@/lib/money";
 import type { Asset } from "@/services/api/assets";
@@ -22,7 +24,7 @@ import { marketStatus } from "../lib/market-status";
 import { toOffers, type Offer } from "../lib/offers";
 import { FeeNotAgreed } from "../lib/run-flow";
 import { BorrowForm } from "./borrow-form";
-import { FlowProgress } from "./flow-progress";
+import { FlowProgress, flowTitles } from "./flow-progress";
 import { IdleFundsCard } from "./idle-funds-card";
 import { LoanCard } from "./loan-card";
 import { MarketTable } from "./market-table";
@@ -43,6 +45,9 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
   const router = useRouter();
   const portfolio = usePortfolio();
   const { run, cancel, flow, reset } = useLendingFlow(address);
+  const refresh = useRefreshAccount();
+  const toast = useToast();
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   const assetOf = (assetId: string | undefined) => assets.find(({ id }) => id === assetId);
   const marketOf = (id: string) => markets.find((market) => market.marketId === id);
@@ -54,9 +59,28 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
   const bridgeFee = (assetId: string) => (assetId === cash.id
     ? templar.find(({ borrowBridge }) => borrowBridge)?.borrowBridge : templar.find(({ collateralAssetId }) => collateralAssetId === assetId)?.collateralBridge)?.withdrawFee;
   /** `returned` is the asset that ends up in the wallet: its transfer fee, as shown, is what the user agrees to. */
-  const start = (action: LendingAction, returned: string, provider: LendingMarket["provider"], onSuccess?: () => void) => {
+  const start = (action: LendingAction, returned: string, provider: LendingMarket["provider"]) => {
     reset();
-    run.mutate({ action, agreedFee: provider === "xoxno" ? 0n : BigInt(bridgeFee(returned) ?? "0") }, { onSuccess });
+    setDialogOpen(true);
+    run.mutate({ action, agreedFee: provider === "xoxno" ? 0n : BigInt(bridgeFee(returned) ?? "0") }, {
+      onSuccess: () => setDialogOpen(true),
+      onError: (error) => {
+        if (error instanceof FeeNotAgreed) { setDialogOpen(true); return; }
+        setDialogOpen(false);
+        toast({ title: "Transaction needs attention", description: errorMessage(error), action: { label: "View details", onClick: () => setDialogOpen(true) } });
+      },
+    });
+  };
+  const continueFlow = (action: NonNullable<typeof flow>, agreedFee: bigint) => {
+    setDialogOpen(true);
+    run.mutate({ action, agreedFee }, {
+      onSuccess: () => setDialogOpen(true),
+      onError: (error) => {
+        if (error instanceof FeeNotAgreed) { setDialogOpen(true); return; }
+        setDialogOpen(false);
+        toast({ title: "Transaction needs attention", description: errorMessage(error), action: { label: "View details", onClick: () => setDialogOpen(true) } });
+      },
+    });
   };
   const choose = (id: string) => { reset(); router.push(`/borrow/${encodeURIComponent(id)}`); };
 
@@ -77,13 +101,16 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
       const feeAsset = assetOf(fee?.assetId);
       return (
         <>
-          {unfinished && (
-            <FlowProgress flow={unfinished} running={run.isPending} error={run.error ?? cancel.error}
+          {(unfinished || run.isPending || run.error) && (
+            <FlowProgress flow={unfinished} running={run.isPending || cancel.isPending} error={run.error ?? cancel.error} open={dialogOpen}
               newFee={fee && (feeAsset ? `${formatUnits(fee.fee, feeAsset.decimals)} ${feeAsset.code}` : "more than shown")}
-              onContinue={() => run.mutate({ action: unfinished, agreedFee: fee?.fee ?? 0n })} onCancel={() => cancel.mutate(unfinished.id)} onClose={reset} />
+              onContinue={() => { if (unfinished) continueFlow(unfinished, fee?.fee ?? 0n); }} onCancel={() => { if (unfinished) cancel.mutate(unfinished.id, { onSuccess: () => setDialogOpen(false), onError: (error) => { setDialogOpen(false); toast({ title: "Could not cancel action", description: errorMessage(error) }); } }); }} onClose={() => { setDialogOpen(false); if (!run.isPending && (!unfinished || unfinished.status !== "active")) reset(); }} />
           )}
-          {!unfinished && run.error && <Notice tone="error" className="mb-6">{errorMessage(run.error)}</Notice>}
-          {active && loans === null && <Notice tone="error" className="mb-6">We could not read your loans right now. This does not mean you have none.</Notice>}
+          {!dialogOpen && (unfinished || run.isPending || run.error) && <Notice className="mb-6">
+            {unfinished ? `${flowTitles[unfinished.type]} — ${unfinished.status === "active" ? (run.isPending ? "in progress" : "ready to continue") : unfinished.status === "succeeded" ? "completed" : "needs attention"}.` : run.isPending ? "Preparing your transaction…" : "Your transaction needs attention."}{" "}
+            <button type="button" className="view-link cursor-pointer" onClick={() => setDialogOpen(true)}>View details</button>
+          </Notice>}
+          {active && loans === null && <Notice tone="error" className="mb-6">We could not read your loans right now. This does not mean you have none. <button type="button" className="view-link cursor-pointer" onClick={() => void refresh()}>Try again</button></Notice>}
           {templarOpen && loans !== null && idleFunds === null && <Notice tone="error" className="mb-6">We could not read your lending account right now. This does not mean it is empty.</Notice>}
           {/* While an action runs, its money passes through the lending account and is not left over. */}
           {myLoans && !busy && !!idleFunds?.length && (
@@ -116,7 +143,7 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
                 lenderValue={collateralWith(loans ?? [], offer.market.provider)}
                 idle={offer.market.provider === "templar" ? idleFunds?.find(({ assetId }) => assetId === offer.asset.id) : undefined}
                 open={!unavailable} unavailableReason={unavailable} busy={busy}
-                onSubmit={(action) => start(action, cash.id, offer.market.provider, () => router.push("/borrow/my-loans"))} onCancel={() => router.push("/borrow")} />
+                onSubmit={(action) => start(action, cash.id, offer.market.provider)} onCancel={() => router.push("/borrow")} />
               <OtherMarkets offers={offers} marketId={offer.market.marketId} />
             </div>
           )}

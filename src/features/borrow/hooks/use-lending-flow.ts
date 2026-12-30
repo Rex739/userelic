@@ -29,17 +29,18 @@ export function useLendingFlow(address: string) {
     left.current = false;
     return () => { left.current = true; };
   }, []);
+  const ensurePresent = () => { if (left.current) throw new Error("Paused. Open My loans to continue."); };
 
   const run = useMutation({
     mutationFn: async ({ action, agreedFee }: FlowRequest) => runFlow("id" in action ? action : await startFlow(await accessToken(), address, action), {
       read: getFlow,
       refresh: async (id) => refreshFlow(await accessToken(), id),
-      signTransaction: (request) => signTransaction(address, request),
-      signMessage: ({ message }) => signMessage(address, message),
+      signTransaction: (request) => { ensurePresent(); return signTransaction(address, request); },
+      signMessage: ({ message }) => { ensurePresent(); return signMessage(address, message); },
       submit: async (id, body) => signFlow(await accessToken(), id, body),
       pause: async () => {
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-        if (left.current) throw new Error("Paused. Open Borrow to continue.");
+        ensurePresent();
       },
     }, agreedFee, setFlow),
     onSettled: refresh,

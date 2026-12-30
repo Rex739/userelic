@@ -47,6 +47,19 @@
 }
 
 * { border-color: var(--border); }
+.app-toast-viewport { position: fixed; z-index: 100; top: 20px; right: 20px; display: grid; gap: 10px; width: min(380px, calc(100vw - 32px)); margin: 0; padding: 0; list-style: none; outline: none; }
+.app-toast { display: flex; gap: 12px; align-items: flex-start; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: #fff; box-shadow: 0 14px 40px rgb(28 20 55 / 15%); }
+.app-toast-icon { flex: none; color: var(--destructive); }
+.app-toast-body { flex: 1; min-width: 0; }
+.app-toast-title { color: var(--foreground); font-size: 14px; font-weight: 600; }
+.app-toast-description { margin-top: 4px; color: var(--muted-foreground); font-size: 13px; line-height: 1.5; }
+.app-toast-close { color: var(--muted-foreground); cursor: pointer; }
+.flow-dialog-overlay { position: fixed; z-index: 60; inset: 0; background: rgb(21 16 39 / 45%); }
+.flow-dialog { position: fixed; z-index: 61; top: 50%; left: 50%; display: grid; gap: 16px; width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; transform: translate(-50%, -50%); padding: 28px; border: 1px solid var(--border); border-radius: 18px; background: #fff; box-shadow: 0 24px 70px rgb(28 20 55 / 20%); outline: none; }
+.flow-dialog-title { padding-right: 28px; color: var(--foreground); font-size: 20px; font-weight: 600; letter-spacing: -.03em; }
+.flow-dialog-description { color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.flow-dialog-close { position: absolute; top: 22px; right: 22px; display: grid; width: 32px; height: 32px; place-items: center; border-radius: 8px; color: var(--muted-foreground); cursor: pointer; }
+.flow-dialog-close:hover { background: var(--muted); }
 body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: var(--type-size-body); font-weight: var(--type-weight-regular); line-height: var(--type-leading-body); }
 
 /* Use for monetary values, prices and other columns of figures. */
