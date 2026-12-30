@@ -19,6 +19,7 @@ import type { LendingAction, LendingMarket } from "@/services/api/lending";
 import { useLendingFlow } from "../hooks/use-lending-flow";
 import { useMarkets } from "../hooks/use-markets";
 import { collateralWith } from "../lib/loan-math";
+import { useCompletedBorrow } from "../lib/completed-borrow";
 import { marketLabel } from "../lib/market-label";
 import { marketStatus } from "../lib/market-status";
 import { toOffers, type Offer } from "../lib/offers";
@@ -39,15 +40,22 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-interface LoansProps { markets: LendingMarket[]; offers: Offer[]; assets: Asset[]; cash: Asset; active: boolean; address: string; marketId?: string; myLoans: boolean }
+interface LoansProps { markets: LendingMarket[]; offers: Offer[]; assets: Asset[]; cash: Asset; active: boolean; address: string; marketId?: string; myLoans: boolean; selectedMarket?: string }
 
-function Loans({ markets, offers, assets, cash, active, address, marketId, myLoans }: LoansProps) {
+function Loans({ markets, offers, assets, cash, active, address, marketId, myLoans, selectedMarket }: LoansProps) {
   const router = useRouter();
   const portfolio = usePortfolio();
   const { run, cancel, flow, reset } = useLendingFlow(address);
   const refresh = useRefreshAccount();
   const toast = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const showCompleted = useCompletedBorrow((state) => state.show);
+
+  const complete = (completed: NonNullable<typeof flow>, loanMarket?: string) => {
+    if (completed.type !== "borrow") { setDialogOpen(true); return; }
+    showCompleted(completed);
+    router.push(loanMarket ? `/borrow/my-loans?${new URLSearchParams({ market: loanMarket })}` : "/borrow/my-loans");
+  };
 
   const assetOf = (assetId: string | undefined) => assets.find(({ id }) => id === assetId);
   const marketOf = (id: string) => markets.find((market) => market.marketId === id);
@@ -63,7 +71,7 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
     reset();
     setDialogOpen(true);
     run.mutate({ action, agreedFee: provider === "xoxno" ? 0n : BigInt(bridgeFee(returned) ?? "0") }, {
-      onSuccess: () => setDialogOpen(true),
+      onSuccess: (completed) => complete(completed, "marketId" in action ? action.marketId : undefined),
       onError: (error) => {
         if (error instanceof FeeNotAgreed) { setDialogOpen(true); return; }
         setDialogOpen(false);
@@ -74,7 +82,7 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
   const continueFlow = (action: NonNullable<typeof flow>, agreedFee: bigint) => {
     setDialogOpen(true);
     run.mutate({ action, agreedFee }, {
-      onSuccess: () => setDialogOpen(true),
+      onSuccess: (completed) => complete(completed, marketId ?? selectedMarket),
       onError: (error) => {
         if (error instanceof FeeNotAgreed) { setDialogOpen(true); return; }
         setDialogOpen(false);
@@ -127,11 +135,13 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
           )}
           {myLoans && !!loans?.length && (
             <Section title="My loans">
-              {loans.map((position) => {
+              {[...loans].sort((a, b) => Number(b.marketId === selectedMarket) - Number(a.marketId === selectedMarket)).map((position) => {
                 const asset = assetOf(position.collateralAssetId);
                 return asset && (
-                  <LoanCard key={position.marketId} position={position} asset={asset} cash={cash} cashBalance={cashBalance} valueDecimals={summary.decimals} open={canManage(position.provider)} busy={busy}
-                    liquidationRatio={marketOf(position.marketId)?.liquidationRatio ?? null} withdrawFee={bridgeFee(asset.id)} onSubmit={(action) => start(action, asset.id, position.provider)} />
+                  <div key={position.marketId} className={position.marketId === selectedMarket ? "rounded-xl ring-2 ring-primary/50" : undefined}>
+                    <LoanCard position={position} asset={asset} cash={cash} cashBalance={cashBalance} valueDecimals={summary.decimals} open={canManage(position.provider)} busy={busy}
+                      liquidationRatio={marketOf(position.marketId)?.liquidationRatio ?? null} withdrawFee={bridgeFee(asset.id)} onSubmit={(action) => start(action, asset.id, position.provider)} />
+                  </div>
                 );
               })}
             </Section>
@@ -159,13 +169,16 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
   );
 }
 
-export function BorrowScreen({ marketId, myLoans = false }: { marketId?: string; myLoans?: boolean }) {
+export function BorrowScreen({ marketId, myLoans = false, selectedMarket }: { marketId?: string; myLoans?: boolean; selectedMarket?: string }) {
   const markets = useMarkets();
   const assets = useAssets();
   const wallet = useWallet();
   const cash = assets.data?.find(({ code }) => code === CASH_CODE);
+  const completed = useCompletedBorrow((state) => state.flow);
+  const clearCompleted = useCompletedBorrow((state) => state.clear);
   return (
     <PageContent title={myLoans ? "My loans" : "Borrow"}>
+      {myLoans && completed && <FlowProgress flow={completed} running={false} error={undefined} open onContinue={clearCompleted} onCancel={clearCompleted} onClose={clearCompleted} />}
       <QueryState query={markets} loading="Loading loan markets…" variant={marketId ? "form" : "table"}>{({ markets: list }) => (
         <QueryState query={wallet} loading="Loading your wallet…" variant={marketId ? "form" : "table"}>{({ wallet: { address, status } }) => {
           const offers = cash ? toOffers(list, assets.data ?? [], cash) : [];
@@ -173,7 +186,7 @@ export function BorrowScreen({ marketId, myLoans = false }: { marketId?: string;
           return (
             <>
               {!myLoans && !offers.some(({ market }) => market.borrowingOpen) && <Notice className="mb-6">Borrowing is not open yet.{!marketId && " Market rates are shown for reference."}</Notice>}
-              <Loans key={address} markets={list} offers={offers} assets={assets.data ?? []} cash={cash} active={status === "active"} address={address} marketId={marketId} myLoans={myLoans} />
+              <Loans key={address} markets={list} offers={offers} assets={assets.data ?? []} cash={cash} active={status === "active"} address={address} marketId={marketId} myLoans={myLoans} selectedMarket={selectedMarket} />
             </>
           );
         }}</QueryState>
