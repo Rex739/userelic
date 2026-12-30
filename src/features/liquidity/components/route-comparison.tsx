@@ -11,7 +11,7 @@ import { QueryState } from "@/components/shared/query-state";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Select } from "@/components/ui/select";
+import { SelectMenu, SelectMenuContent, SelectMenuItem, SelectMenuTrigger, SelectMenuValue } from "@/components/ui/select-menu";
 import { lenders } from "@/features/borrow/lib/lenders";
 import type { HoldingRow } from "@/features/portfolio/lib/summarize";
 import { formatUsd, parseUnits, unitsToDecimal } from "@/lib/money";
@@ -56,12 +56,24 @@ export function RouteComparison({ rows }: { rows: HoldingRow[] }) {
       <Card className="overview-card mb-4 grid gap-4 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor="liquidity-asset">Investment</FieldLabel>
-          <Select id="liquidity-asset" value={row.assetId} onChange={(event) => {
-            const next = rows.find((item) => item.assetId === event.target.value);
-            if (next) { setRow(next); form.setValue("assetId", next.assetId, { shouldValidate: true }); setText(unitsToDecimal(next.amount ?? "0", next.decimals)); }
+          <SelectMenu value={row.assetId} onValueChange={(assetId) => {
+            const next = rows.find((item) => item.assetId === assetId);
+            if (!next) return;
+            setRow(next);
+            form.setValue("assetId", next.assetId, { shouldValidate: true });
+            setText(unitsToDecimal(next.amount ?? "0", next.decimals));
           }}>
-            {rows.map((item) => <option key={item.assetId} value={item.assetId}>{item.code} · {item.asset.exposure}</option>)}
-          </Select>
+            <SelectMenuTrigger id="liquidity-asset" className="w-full">
+              <SelectMenuValue />
+            </SelectMenuTrigger>
+            <SelectMenuContent>
+              {rows.map((item) => (
+                <SelectMenuItem key={item.assetId} value={item.assetId}>
+                  {item.code} · {item.asset.exposure}
+                </SelectMenuItem>
+              ))}
+            </SelectMenuContent>
+          </SelectMenu>
         </Field>
         <AmountField label="Amount" code={row.code} decimals={row.decimals} value={text} onChange={setText} balance={balance} error={error} />
       </Card>
