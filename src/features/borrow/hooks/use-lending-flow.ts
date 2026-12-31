@@ -29,6 +29,7 @@ export function useLendingFlow(address: string) {
     left.current = false;
     return () => { left.current = true; };
   }, []);
+  // A pending poll can finish after navigation. Check again before asking the wallet to sign.
   const ensurePresent = () => { if (left.current) throw new Error("Paused. Open My loans to continue."); };
 
   const run = useMutation({
@@ -43,6 +44,7 @@ export function useLendingFlow(address: string) {
         ensurePresent();
       },
     }, agreedFee, setFlow),
+    // Earlier steps may have moved funds even if a later step failed.
     onSettled: refresh,
   });
   const cancel = useMutation({

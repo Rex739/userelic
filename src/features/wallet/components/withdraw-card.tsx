@@ -36,8 +36,21 @@ export function WithdrawCard({ address, rows }: { address: string; rows: Holding
 
   const row = sendable.find((item) => item.assetId === assetId) ?? sendable[0];
   const balance = BigInt(row?.amount ?? "0");
-  const schema = z.object({ assetId: z.string().refine((id) => sendable.some((item) => item.assetId === id), "Choose an available asset."), amount: amountField(row?.decimals ?? 7, { validate: (value) => value > balance ? `You have ${formatUnits(balance, row?.decimals ?? 7)} ${row?.code ?? ""}.` : undefined }), destination: stellarAddress }).and(memoFields);
-  const form = useForm({ resolver: zodResolver(schema), defaultValues: { assetId: row?.assetId ?? "", amount: "", destination: "", memo: "", memoType: "text" as MemoType }, mode: "onChange" });
+  const schema = z.object({
+    assetId: z.string().refine((id) => sendable.some((item) => item.assetId === id), "Choose an available asset."),
+    amount: amountField(row?.decimals ?? 7, {
+      validate: (value) =>
+        value > balance
+          ? `You have ${formatUnits(balance, row?.decimals ?? 7)} ${row?.code ?? ""}.`
+          : undefined,
+    }),
+    destination: stellarAddress,
+  }).and(memoFields);
+  const form = useForm({
+    resolver: zodResolver(schema),
+    defaultValues: { assetId: row?.assetId ?? "", amount: "", destination: "", memo: "", memoType: "text" as MemoType },
+    mode: "onChange",
+  });
   const amount = useWatch({ control: form.control, name: "amount" });
   const destination = useWatch({ control: form.control, name: "destination" });
   const memo = useWatch({ control: form.control, name: "memo" });
@@ -66,6 +79,7 @@ export function WithdrawCard({ address, rows }: { address: string; rows: Holding
   const errors = validation.success ? {} : validation.error.flatten().fieldErrors;
   const amountError = amount ? errors.amount?.[0] : undefined;
   const valid = validation.success && !!units;
+  // Freeze the reviewed destination, amount and memo until the user edits or submits the transfer.
   const locked = reviewing || withdraw.isPending;
 
   return (

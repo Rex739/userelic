@@ -34,15 +34,28 @@ export function TradeForm({ asset, cash, me, summary, initialSide }: TradeFormPr
   const [paid, received] = side === "buy" ? [cash, asset] : [asset, cash];
   const holding = summary.rows.find((row) => row.assetId === paid.id);
   const balance = holding ? (holding.amount === null ? undefined : BigInt(holding.amount)) : 0n;
+  // The first purchase may require a separate setup payment from the same USDC balance.
   const setupFee = side === "buy" && me.setupFee.status === "due" ? me.setupFee : undefined;
-  const schema = z.object({ amount: amountField(paid.decimals, { validate: (value) => balance !== undefined && value + BigInt(setupFee?.amount ?? "0") > balance ? `You need ${formatUnits(value + BigInt(setupFee?.amount ?? "0"), paid.decimals)} ${paid.code}${setupFee ? " including the setup fee" : ""}.` : undefined }) });
-  const form = useForm({ resolver: zodResolver(schema), defaultValues: { amount: "" }, mode: "onChange" });
+  const schema = z.object({
+    amount: amountField(paid.decimals, {
+      validate: (value) =>
+        balance !== undefined && value + BigInt(setupFee?.amount ?? "0") > balance
+          ? `You need ${formatUnits(value + BigInt(setupFee?.amount ?? "0"), paid.decimals)} ${paid.code}${setupFee ? " including the setup fee" : ""}.`
+          : undefined,
+    }),
+  });
+  const form = useForm({
+    resolver: zodResolver(schema),
+    defaultValues: { amount: "" },
+    mode: "onChange",
+  });
   const text = useWatch({ control: form.control, name: "amount" });
   const setText = (value: string) => form.setValue("amount", value, { shouldValidate: true });
   const amount = parseUnits(text, paid.decimals);
   const quote = useQuote({ assetId: asset.id, side, amount });
 
   const amountError = text ? schema.shape.amount.safeParse(text).error?.issues[0]?.message : undefined;
+  // During the debounce interval the visible quote can still belong to the previous amount.
   const ready = !!amount && !amountError && quote.isCurrent && quote.data?.risk.level !== "high" && me.wallet.status === "active" && !trade.isPending;
 
   const choose = (next: Side) => { setSide(next); setText(""); trade.reset(); };

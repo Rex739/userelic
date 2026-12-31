@@ -56,6 +56,7 @@ export function withdrawable(amount: bigint, collateralValue: bigint | null, deb
   if (debt === 0n) return amount;
   if (collateralValue === null || debtValue === null) return undefined;
   if (collateralValue === 0n) return 0n;
+  // Integer division rounds down. Reserve one extra unit to keep the remaining collateral above the limit.
   const needed = (debtValue * 100n * amount) / (MAX_LTV_PCT * collateralValue) + 1n;
   return needed >= amount ? 0n : amount - needed;
 }

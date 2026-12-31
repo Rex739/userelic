@@ -43,8 +43,18 @@ function RouteCard({ route, asset }: { route: LiquidityRoute; asset: Asset }) {
 export function RouteComparison({ rows }: { rows: HoldingRow[] }) {
   const [row, setRow] = useState(rows[0]!);
   const balance = BigInt(row.amount ?? "0");
-  const schema = z.object({ assetId: z.string().refine((id) => rows.some((item) => item.assetId === id), "Choose an investment."), amount: amountField(row.decimals, { validate: (value) => value > balance ? "This is more than you hold." : undefined }) });
-  const form = useForm({ resolver: zodResolver(schema), defaultValues: { assetId: row.assetId, amount: unitsToDecimal(row.amount ?? "0", row.decimals) }, mode: "onChange" });
+  const schema = z.object({
+    assetId: z.string().refine((id) => rows.some((item) => item.assetId === id), "Choose an investment."),
+    amount: amountField(row.decimals, {
+      validate: (value) =>
+        value > balance ? "This is more than you hold." : undefined,
+    }),
+  });
+  const form = useForm({
+    resolver: zodResolver(schema),
+    defaultValues: { assetId: row.assetId, amount: unitsToDecimal(row.amount ?? "0", row.decimals) },
+    mode: "onChange",
+  });
   const text = useWatch({ control: form.control, name: "amount" });
   const setText = (value: string) => form.setValue("amount", value, { shouldValidate: true });
   const amount = parseUnits(text, row.decimals);

@@ -53,6 +53,7 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
 
   const complete = (completed: NonNullable<typeof flow>, loanMarket?: string) => {
     if (completed.type !== "borrow") { setDialogOpen(true); return; }
+    // The market page unmounts on navigation. Keep the confirmation available in My loans.
     showCompleted(completed);
     router.push(loanMarket ? `/borrow/my-loans?${new URLSearchParams({ market: loanMarket })}` : "/borrow/my-loans");
   };
@@ -95,6 +96,7 @@ function Loans({ markets, offers, assets, cash, active, address, marketId, myLoa
   return (
     <QueryState query={portfolio} loading="Loading your balances…" variant={marketId ? "form" : "table"}>{(summary) => {
       const { loans, openFlows, idleFunds } = summary;
+      // Prefer live progress over the last portfolio snapshot. A reload restores the open flow from the server.
       const unfinished = flow ?? openFlows[0];
       const busy = run.isPending || cancel.isPending || unfinished?.status === "active";
       const offer = offers.find(({ market }) => market.marketId === marketId);

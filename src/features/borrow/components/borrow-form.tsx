@@ -37,7 +37,11 @@ interface BorrowFormProps {
 
 export function BorrowForm({ offer: { market, asset, cash }, summary, position, lenderValue, idle, open, busy, unavailableReason, marketName, onSubmit, onCancel }: BorrowFormProps) {
   const lender = lenders[market.provider];
-  const form = useForm({ resolver: zodResolver(z.object({ collateral: amountField(asset.decimals, { optional: true }), borrow: amountField(cash.decimals) })), defaultValues: { collateral: "", borrow: "" }, mode: "onChange" });
+  const form = useForm({
+    resolver: zodResolver(z.object({ collateral: amountField(asset.decimals, { optional: true }), borrow: amountField(cash.decimals) })),
+    defaultValues: { collateral: "", borrow: "" },
+    mode: "onChange",
+  });
   const collateralText = useWatch({ control: form.control, name: "collateral" });
   const borrowText = useWatch({ control: form.control, name: "borrow" });
   const setCollateralText = (value: string) => form.setValue("collateral", value, { shouldValidate: true });
@@ -66,9 +70,30 @@ export function BorrowForm({ offer: { market, asset, cash }, summary, position, 
   const cent = 10n ** BigInt(summary.decimals - 2);
 
   const smallestDeposit = idle ? 0n : BigInt(market.collateralBridge?.minDeposit ?? "0");
-  const collateralSchema = amountField(asset.decimals, { optional: true, validate: (value) => balance !== undefined && value > balance ? `You have ${formatUnits(balance, asset.decimals)} ${asset.code}.` : value < smallestDeposit ? `The smallest amount is ${formatUnits(smallestDeposit, asset.decimals)} ${asset.code}.` : undefined });
+  const collateralSchema = amountField(asset.decimals, {
+    optional: true,
+    validate: (value) => {
+      if (balance !== undefined && value > balance) {
+        return `You have ${formatUnits(balance, asset.decimals)} ${asset.code}.`;
+      }
+      if (value < smallestDeposit) {
+        return `The smallest amount is ${formatUnits(smallestDeposit, asset.decimals)} ${asset.code}.`;
+      }
+      return undefined;
+    },
+  });
   const minimum = BigInt(market.minBorrow ?? "0");
-  const borrowSchema = amountField(cash.decimals, { validate: (value) => priced && collateralValue > 0n && value > limit ? `You can borrow up to ${formatUsd(limit, cash.decimals)}.` : value < minimum ? `The smallest loan is ${formatUsd(minimum, cash.decimals)}.` : undefined });
+  const borrowSchema = amountField(cash.decimals, {
+    validate: (value) => {
+      if (priced && collateralValue > 0n && value > limit) {
+        return `You can borrow up to ${formatUsd(limit, cash.decimals)}.`;
+      }
+      if (value < minimum) {
+        return `The smallest loan is ${formatUsd(minimum, cash.decimals)}.`;
+      }
+      return undefined;
+    },
+  });
   const problemText = problem === "over_limit" ? `You can have up to ${formatUsd(maxValue!, summary.decimals)} of collateral with ${lender.name}${lenderValue ? `, and already have ${formatUsd(lenderValue, summary.decimals)}` : ""}.`
     : problem === "no_room" ? `This market accepts up to ${formatUnits(room!, asset.decimals)} ${asset.code} more right now.`
     : problem === "too_little" ? `A loan needs at least ${formatUsd(minValue! + cent - 1n, summary.decimals)} of collateral.` : undefined; // rounded up to a cent

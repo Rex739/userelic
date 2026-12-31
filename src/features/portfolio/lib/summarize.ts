@@ -41,11 +41,13 @@ export function summarizePortfolio(portfolio: Portfolio, assets: Asset[]): Portf
   const { collateralUsd, debtUsd } = portfolio.netWorth;
   const investments = rows.filter((row) => !row.isCash);
   const unpriced = investments.length > 0 && investments.every((row) => row.value === null);
+  // Deposited collateral is outside the wallet balance but still counts toward invested value.
   const invested = unpriced ? null : sum(false) + BigInt(collateralUsd ?? "0");
   const cash = sum(true);
   const borrowed = debtUsd === null ? null : BigInt(debtUsd);
   return {
     rows, invested, cash, borrowed, total: invested === null || borrowed === null ? null : invested + cash - borrowed,
+    // A missing price makes every allocation percentage unreliable.
     held: rows.every((row) => row.value !== null) ? sum(false) + cash : null,
     complete: rows.every((row) => row.value !== null) && borrowed !== null,
     decimals: portfolio.valuation.valueDecimals, loans: portfolio.lendingPositions, openFlows: portfolio.openFlows, idleFunds: portfolio.idleFunds,

@@ -47,8 +47,24 @@ export function LoanCard({ position, asset, cash, cashBalance, valueDecimals, li
   const direct = position.provider === "xoxno"; // on Stellar itself: no transfer, and nothing is left in between
   // XOXNO takes what is owed and returns the rest, so a wallet that covers just the debt can clear it.
   const most = max !== undefined && repaying && direct && cashBalance !== undefined && cashBalance >= debt && cashBalance < max ? cashBalance : max;
-  const schema = z.object({ amount: amountField(decimals, { validate: (value) => max !== undefined && value > max ? `The most you can ${repaying ? "repay" : "take back"} is ${formatUnits(max, decimals)} ${unit.code}.` : repaying && cashBalance !== undefined && value > cashBalance ? `You have ${formatUnits(cashBalance, cash.decimals)} ${cash.code}.` : undefined }) });
-  const form = useForm({ resolver: zodResolver(schema), defaultValues: { amount: "" }, mode: "onChange" });
+  const schema = z.object({
+    amount: amountField(decimals, {
+      validate: (value) => {
+        if (max !== undefined && value > max) {
+          return `The most you can ${repaying ? "repay" : "take back"} is ${formatUnits(max, decimals)} ${unit.code}.`;
+        }
+        if (repaying && cashBalance !== undefined && value > cashBalance) {
+          return `You have ${formatUnits(cashBalance, cash.decimals)} ${cash.code}.`;
+        }
+        return undefined;
+      },
+    }),
+  });
+  const form = useForm({
+    resolver: zodResolver(schema),
+    defaultValues: { amount: "" },
+    mode: "onChange",
+  });
   const text = useWatch({ control: form.control, name: "amount" });
   const setText = (value: string) => form.setValue("amount", value, { shouldValidate: true });
   const amount = parseUnits(text, decimals);

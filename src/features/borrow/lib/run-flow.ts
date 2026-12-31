@@ -57,6 +57,7 @@ export async function runFlow(flow: LendingFlow, actions: FlowActions, agreedFee
     if (current.status === "succeeded") return current;
     if (current.status === "failed") throw new FlowFailed(current);
     const signing = currentStep(current)?.signing;
+    // The backend advances steps such as bridge settlement without a wallet signature.
     if (!signing) {
       await actions.pause();
       current = await actions.read(current.id);
@@ -65,10 +66,13 @@ export async function runFlow(flow: LendingFlow, actions: FlowActions, agreedFee
     } else {
       const { fee, assetId } = transferFee(current);
       if (fee > agreedFee) throw new FeeNotAgreed(fee, assetId);
-      const body = signing.kind === "stellar_tx" ? { signedXdr: await actions.signTransaction(signing) } : { signature: await actions.signMessage(signing) };
+      const body = signing.kind === "stellar_tx"
+        ? { signedXdr: await actions.signTransaction(signing) }
+        : { signature: await actions.signMessage(signing) };
       try {
         current = await actions.submit(current.id, body);
       } catch (error) {
+        // A second tab may have advanced the flow. Refresh before signing the next request.
         if (!outdated(error)) throw error;
         await actions.pause();
         current = await actions.refresh(current.id);
